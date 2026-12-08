@@ -1117,20 +1117,36 @@
 
             <hr style="margin:1.75rem 0; border:none; border-top:1px solid var(--border-color);">
 
-            <!-- EMAIL / GMAIL SMTP CONFIGURATION (ADMIN ONLY) -->
+            <!-- EMAIL / GMAIL CONFIGURATION (ADMIN ONLY) -->
             <form id="form-admin-email-settings" class="admin-settings-form">
               <fieldset class="admin-fieldset">
-                <legend>Official AgriGuardian Gmail SMTP Configuration (agriguardians@gmail.com)</legend>
+                <legend>Official AgriGuardian Gmail Configuration (agriguardians@gmail.com)</legend>
                 <div class="admin-info-callout" id="smtp-status-callout" style="margin-bottom:1rem;">
-                  📧 All official documents are sent exclusively from <strong>agriguardians@gmail.com</strong> via Gmail SMTP (<code>smtp.gmail.com</code>, Port <code>587</code>, <code>STARTTLS</code>). Enter the 16-character <strong>Gmail App Password</strong> generated from Google Account → Security → 2-Step Verification → App Passwords (or set <code>GMAIL_APP_PASSWORD</code> in server environment variables). The App Password is encrypted with AES-256-GCM at rest and never exposed in frontend code.
+                  📧 All official documents are sent exclusively from <strong>agriguardians@gmail.com</strong>.<br>
+                  <strong>Important for Render Free Tier:</strong> Render Free Tier blocks outbound SMTP ports (<code>25/465/587</code>). Use the free <strong>Gmail HTTPS Bridge (Port 443)</strong> below (Google Apps Script deployed under <code>agriguardians@gmail.com</code>) so PDFs send natively from Gmail over HTTPS with zero port blocking. Direct Gmail SMTP works on local or Render Paid plans.
                 </div>
+
+                <div style="background:var(--bg-surface-subtle); border:1px solid var(--border-color); border-radius:8px; padding:0.9rem; margin-bottom:1rem;">
+                  <strong style="color:var(--primary); font-size:0.85rem; display:block; margin-bottom:0.5rem;">🌐 Recommended for Render Free Tier: Gmail HTTPS Bridge (Port 443 — Natively Sends from agriguardians@gmail.com)</strong>
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label class="form-label" for="gmail-bridge-url">Gmail Apps Script Web App URL</label>
+                      <input type="url" class="form-input" id="gmail-bridge-url" placeholder="https://script.google.com/macros/s/.../exec">
+                    </div>
+                    <div class="form-group">
+                      <label class="form-label" for="gmail-bridge-secret">Bridge Secret Token</label>
+                      <input type="password" class="form-input" id="gmail-bridge-secret" autocomplete="new-password" placeholder="Leave blank to keep stored encrypted secret">
+                    </div>
+                  </div>
+                </div>
+
                 <div class="form-grid">
                   <div class="form-group">
-                    <label class="form-label" for="smtp-host">SMTP Host *</label>
+                    <label class="form-label" for="smtp-host">SMTP Host (Local / Paid Render)</label>
                     <input type="text" class="form-input" id="smtp-host" value="smtp.gmail.com" placeholder="smtp.gmail.com" required>
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="smtp-port">SMTP Port *</label>
+                    <label class="form-label" for="smtp-port">SMTP Port</label>
                     <input type="number" class="form-input" id="smtp-port" value="587" placeholder="587" required>
                   </div>
                   <div class="form-group">
@@ -1162,7 +1178,7 @@
                 </div>
               </fieldset>
               <div class="admin-form-actions">
-                <button type="button" class="btn btn-secondary" id="btn-test-smtp">🔌 Test Gmail SMTP Connection</button>
+                <button type="button" class="btn btn-secondary" id="btn-test-smtp">🔌 Test Gmail Connection</button>
                 <button type="submit" class="btn btn-primary" id="btn-save-smtp">💾 Save Gmail Settings</button>
               </div>
             </form>

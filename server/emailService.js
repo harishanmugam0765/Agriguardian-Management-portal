@@ -1,8 +1,16 @@
 /**
- * AgriGuardian Private Limited — Direct Gmail Email Service (Nodemailer + Auto-Attached PDF)
- * Official Sender: agriguardians@gmail.com (smtp.gmail.com:587 STARTTLS)
- * Never exposes Gmail App Password or SMTP credentials in frontend code.
- * Never marks an email as Sent unless Gmail SMTP confirms delivery submission.
+ * AgriGuardian Private Limited — Direct Gmail Email Service (HTTPS Gmail Bridge + Gmail SMTP)
+ * Official Sender: agriguardians@gmail.com
+ *
+ * Supports:
+ *  1. AgriGuardian Gmail HTTPS Bridge (Google Apps Script Web App deployed under agriguardians@gmail.com)
+ *     -> Communicates over HTTPS Port 443 (works on Render Free Tier where outbound SMTP ports 25/465/587 are blocked!)
+ *     -> Sends natively from agriguardians@gmail.com with real A4 PDF attachments and appears in Gmail Sent folder.
+ *  2. Direct Gmail SMTP (smtp.gmail.com:587 STARTTLS + Gmail App Password)
+ *     -> Works on local machines and Render Paid plans where outbound SMTP ports are open.
+ *
+ * Never exposes Gmail App Password or Bridge Secret in frontend code.
+ * Never marks an email as Sent unless the configured Gmail transport confirms delivery.
  */
 
 const nodemailer = require('nodemailer');
@@ -14,7 +22,6 @@ const COMPANY_SENDER_NAME = 'AgriGuardian Private Limited';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
-  // In-flight deduplication guard to prevent duplicate sends caused by rapid repeated clicks
   const inFlightSendKeys = new Set();
 
   async function initEmailSchema() {
@@ -26,6 +33,8 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
         smtp_secure INTEGER DEFAULT 0,
         smtp_user TEXT DEFAULT 'agriguardians@gmail.com',
         smtp_pass_enc TEXT DEFAULT '',
+        gmail_bridge_url TEXT DEFAULT '',
+        gmail_bridge_secret_enc TEXT DEFAULT '',
         from_name TEXT DEFAULT 'AgriGuardian Private Limited',
         from_email TEXT DEFAULT 'agriguardians@gmail.com',
         reply_to TEXT DEFAULT 'agriguardians@gmail.com',
@@ -33,6 +42,14 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
         updated_at TEXT
       )
     `);
+
+    const esCols = await all(`PRAGMA table_info(email_settings)`);
+    if (!esCols.some(c => c.name === 'gmail_bridge_url')) {
+      await run(`ALTER TABLE email_settings ADD COLUMN gmail_bridge_url TEXT DEFAULT ''`);
+    }
+    if (!esCols.some(c => c.name === 'gmail_bridge_secret_enc')) {
+      await run(`ALTER TABLE email_settings ADD COLUMN gmail_bridge_secret_enc TEXT DEFAULT ''`);
+    }
 
     const cols = await all(`PRAGMA table_info(email_logs)`);
     const ensure = async (name, def) => {
@@ -51,17 +68,22 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
 
     const row = await get(`SELECT id FROM email_settings WHERE id = 1`);
     const envPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || '';
+    const envBridgeUrl = process.env.GMAIL_BRIDGE_URL || '';
+    const envBridgeSecret = process.env.GMAIL_BRIDGE_SECRET || '';
+
     if (!row) {
       const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
       await run(
-        `INSERT INTO email_settings (id, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass_enc, from_name, from_email, reply_to, updated_by, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, 'System', ?)`,
+        `INSERT INTO email_settings (id, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass_enc, gmail_bridge_url, gmail_bridge_secret_enc, from_name, from_email, reply_to, updated_by, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'System', ?)`,
         [
           process.env.SMTP_HOST || COMPANY_GMAIL_HOST,
           parseInt(process.env.SMTP_PORT, 10) || COMPANY_GMAIL_PORT,
           process.env.SMTP_SECURE === 'true' ? 1 : 0,
           COMPANY_GMAIL_ADDRESS,
           envPass ? adminControl.encryptSecret(envPass) : '',
+          envBridgeUrl,
+          envBridgeSecret ? adminControl.encryptSecret(envBridgeSecret) : '',
           COMPANY_SENDER_NAME,
           COMPANY_GMAIL_ADDRESS,
           COMPANY_GMAIL_ADDRESS,
@@ -69,7 +91,6 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
         ]
       );
     } else {
-      // Ensure official Gmail defaults are populated if empty
       await run(
         `UPDATE email_settings SET
           smtp_host = COALESCE(NULLIF(smtp_host, ''), ?),
@@ -89,18 +110,30 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
     const host = (row && row.smtp_host) || process.env.SMTP_HOST || COMPANY_GMAIL_HOST;
     const port = (row && row.smtp_port) || parseInt(process.env.SMTP_PORT, 10) || COMPANY_GMAIL_PORT;
     const secure = row ? Boolean(row.smtp_secure) : (process.env.SMTP_SECURE === 'true');
-    // Strictly enforce AgriGuardian official Gmail account as sender
     const user = COMPANY_GMAIL_ADDRESS;
     const pass = (row && row.smtp_pass_enc)
       ? adminControl.decryptSecret(row.smtp_pass_enc)
       : (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || '');
+    const bridgeUrl = String((row && row.gmail_bridge_url) || process.env.GMAIL_BRIDGE_URL || '').trim();
+    const bridgeSecret = (row && row.gmail_bridge_secret_enc)
+      ? adminControl.decryptSecret(row.gmail_bridge_secret_enc)
+      : String(process.env.GMAIL_BRIDGE_SECRET || '').trim();
     const from_name = (row && row.from_name) || COMPANY_SENDER_NAME;
     const from_email = COMPANY_GMAIL_ADDRESS;
     const reply_to = COMPANY_GMAIL_ADDRESS;
 
-    const configured = Boolean(host && user && pass);
+    const bridgeConfigured = Boolean(bridgeUrl && /^https:\/\/script\.google\.com\/macros\/s\//i.test(bridgeUrl) && bridgeSecret);
+    const smtpConfigured = Boolean(host && user && pass);
+    const configured = bridgeConfigured || smtpConfigured;
+    const activeMode = bridgeConfigured ? 'gmail_https_bridge' : (smtpConfigured ? 'gmail_smtp' : 'unconfigured');
+
     const cfg = {
       configured,
+      active_mode: activeMode,
+      bridge_configured: bridgeConfigured,
+      smtp_configured: smtpConfigured,
+      gmail_bridge_url: bridgeUrl,
+      has_bridge_secret: Boolean(bridgeSecret),
       smtp_host: host,
       smtp_port: port,
       smtp_secure: secure,
@@ -112,8 +145,56 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
       reply_to,
       updated_at: row?.updated_at || null
     };
-    if (includePassword) cfg.smtp_pass = pass;
+    if (includePassword) {
+      cfg.smtp_pass = pass;
+      cfg.gmail_bridge_secret = bridgeSecret;
+    }
     return cfg;
+  }
+
+  async function sendViaGmailBridge({ bridgeUrl, bridgeSecret, fromName, to, cc, subject, text, html, filename, pdfBuffer, verifyOnly = false }) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const payload = verifyOnly
+        ? { action: 'verify', secret: bridgeSecret }
+        : {
+            action: 'send',
+            secret: bridgeSecret,
+            fromName: fromName || COMPANY_SENDER_NAME,
+            replyTo: COMPANY_GMAIL_ADDRESS,
+            to,
+            cc: cc || '',
+            subject,
+            text,
+            html,
+            attachment: {
+              filename,
+              mimeType: 'application/pdf',
+              contentBase64: pdfBuffer.toString('base64')
+            }
+          };
+
+      const res = await fetch(bridgeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        signal: controller.signal
+      });
+
+      const rawText = await res.text();
+      let data = null;
+      try { data = JSON.parse(rawText); } catch (_) {}
+
+      if (!res.ok || !data || !data.ok) {
+        const detail = data?.error || (rawText.includes('<!DOCTYPE') ? 'Google Apps Script returned an HTML login/error page. Make sure the Web App is deployed with "Execute as: Me (agriguardians@gmail.com)" and "Who has access: Anyone".' : rawText.substring(0, 220));
+        throw new Error(detail || `Gmail HTTPS Bridge HTTP ${res.status}`);
+      }
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   function buildEmailTemplate({ type, record, company, recipientEmail }) {
@@ -265,18 +346,18 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
       if (!record) return { ok: false, statusCode: 404, error: `${type} record #${recordId} not found.` };
 
       const company = await adminControl.getFullCompanySettings({ includeRawBank: ['quotation', 'invoice', 'receipt'].includes(type) });
-      // Always generate the latest final PDF from current saved database record
       const pdfBuffer = await pdfGenerator.generatePdfBuffer({ type, record, company });
       const tmpl = buildEmailTemplate({ type, record, company, recipientEmail: cleanTo });
       const finalSubject = String(subject || tmpl.subject).trim();
       const finalBody = String(body || tmpl.body).trim();
+      const htmlBody = `<div style="font-family:Segoe UI,Arial,sans-serif;line-height:1.65;color:#111827;max-width:640px;">${finalBody.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</div>`;
       const docRef = record.doc_no || record.quote_no || record.invoice_no || record.receipt_no || `${type}-${recordId}`;
       const docTypeLabel = tmpl.doc_type_label || record.doc_type || type;
       const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
       const smtpCfg = await getSmtpConfig({ includePassword: true });
       if (!customTransport && !smtpCfg.configured) {
-        const errMsg = `Gmail App Password is not configured for ${COMPANY_GMAIL_ADDRESS}. Set GMAIL_APP_PASSWORD in server environment variables or save it in Admin Control → Direct Email & Gmail Settings (smtp.gmail.com, Port 587, STARTTLS).`;
+        const errMsg = `Gmail delivery is not configured for ${COMPANY_GMAIL_ADDRESS}. On Render Free Tier, configure the 1-minute Gmail HTTPS Bridge (Port 443) in Admin Control → Official AgriGuardian Gmail Configuration, or set GMAIL_BRIDGE_URL + GMAIL_BRIDGE_SECRET (or GMAIL_APP_PASSWORD on paid/local servers).`;
         const ins = await run(
           `INSERT INTO email_logs (sender_email, recipient, cc_emails, subject, body_snapshot, doc_ref, doc_type, status, message_id, sent_at, record_type, record_id, attachment_name, sent_by, error_message)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'Failed', ?, ?, ?, ?, ?, ?, ?)`,
@@ -290,40 +371,63 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
           recordType: 'Email',
           recordId: `${type}-${recordId}`,
           documentNumber: docRef,
-          details: `Email not sent to ${cleanTo}: Gmail App Password missing for ${COMPANY_GMAIL_ADDRESS}`,
+          details: `Email not sent to ${cleanTo}: Gmail delivery not configured for ${COMPANY_GMAIL_ADDRESS}`,
           actionResult: 'Failed'
         });
         return { ok: false, statusCode: 503, error: errMsg, smtp_configured: false, log_id: ins.lastID, sender_email: COMPANY_GMAIL_ADDRESS };
       }
 
-      const transporter = customTransport || nodemailer.createTransport({
-        host: smtpCfg.smtp_host,
-        port: smtpCfg.smtp_port,
-        secure: smtpCfg.smtp_secure,
-        requireTLS: !smtpCfg.smtp_secure,
-        auth: { user: COMPANY_GMAIL_ADDRESS, pass: smtpCfg.smtp_pass }
-      });
-
-      const mailOptions = {
-        from: `"${smtpCfg.from_name || COMPANY_SENDER_NAME}" <${COMPANY_GMAIL_ADDRESS}>`,
-        replyTo: COMPANY_GMAIL_ADDRESS,
-        to: cleanTo,
-        ...(ccCheck.clean ? { cc: ccCheck.clean } : {}),
-        subject: finalSubject,
-        text: finalBody,
-        html: `<div style="font-family:Segoe UI,Arial,sans-serif;line-height:1.65;color:#111827;max-width:640px;">${finalBody.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</div>`,
-        attachments: [
-          {
-            filename: tmpl.filename,
-            content: pdfBuffer,
-            contentType: 'application/pdf'
-          }
-        ]
-      };
-
       try {
-        const info = await transporter.sendMail(mailOptions);
-        const msgId = info.messageId || `gmail_${Date.now()}`;
+        let msgId = '';
+
+        if (!customTransport && smtpCfg.bridge_configured) {
+          // Preferred on Render Free Tier: send natively from agriguardians@gmail.com over HTTPS Port 443
+          const bridgeRes = await sendViaGmailBridge({
+            bridgeUrl: smtpCfg.gmail_bridge_url,
+            bridgeSecret: smtpCfg.gmail_bridge_secret,
+            fromName: smtpCfg.from_name || COMPANY_SENDER_NAME,
+            to: cleanTo,
+            cc: ccCheck.clean,
+            subject: finalSubject,
+            text: finalBody,
+            html: htmlBody,
+            filename: tmpl.filename,
+            pdfBuffer
+          });
+          msgId = bridgeRes.messageId || `gmail_https_${Date.now()}`;
+        } else {
+          // Direct Gmail SMTP (for local / paid Render plans where outbound ports 587/465 are open)
+          const transporter = customTransport || nodemailer.createTransport({
+            host: smtpCfg.smtp_host,
+            port: smtpCfg.smtp_port,
+            secure: smtpCfg.smtp_secure,
+            requireTLS: !smtpCfg.smtp_secure,
+            family: 4,
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 15000,
+            auth: { user: COMPANY_GMAIL_ADDRESS, pass: smtpCfg.smtp_pass }
+          });
+
+          const info = await transporter.sendMail({
+            from: `"${smtpCfg.from_name || COMPANY_SENDER_NAME}" <${COMPANY_GMAIL_ADDRESS}>`,
+            replyTo: COMPANY_GMAIL_ADDRESS,
+            to: cleanTo,
+            ...(ccCheck.clean ? { cc: ccCheck.clean } : {}),
+            subject: finalSubject,
+            text: finalBody,
+            html: htmlBody,
+            attachments: [
+              {
+                filename: tmpl.filename,
+                content: pdfBuffer,
+                contentType: 'application/pdf'
+              }
+            ]
+          });
+          msgId = info.messageId || `gmail_${Date.now()}`;
+        }
+
         const ins = await run(
           `INSERT INTO email_logs (sender_email, recipient, cc_emails, subject, body_snapshot, doc_ref, doc_type, status, message_id, sent_at, record_type, record_id, attachment_name, sent_by, error_message)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'Sent', ?, ?, ?, ?, ?, ?, '')`,
@@ -357,7 +461,11 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
           attachment: tmpl.filename
         };
       } catch (err) {
-        const errMsg = `Gmail SMTP delivery failed: ${err.message}`;
+        const isTimeout = /timeout|ETIMEDOUT/i.test(String(err.message || ''));
+        const errMsg = isTimeout && !smtpCfg.bridge_configured
+          ? 'Gmail SMTP Connection timeout: Render Free Tier blocks outbound SMTP ports (25/465/587). Use the free 1-minute Gmail HTTPS Bridge (Port 443) in Admin Control → Official AgriGuardian Gmail Configuration to send natively from agriguardians@gmail.com.'
+          : `Gmail delivery failed: ${err.message}`;
+
         const ins = await run(
           `INSERT INTO email_logs (sender_email, recipient, cc_emails, subject, body_snapshot, doc_ref, doc_type, status, message_id, sent_at, record_type, record_id, attachment_name, sent_by, error_message)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'Failed', ?, ?, ?, ?, ?, ?, ?)`,
@@ -406,6 +514,7 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
     COMPANY_SENDER_NAME,
     initEmailSchema,
     getSmtpConfig,
+    sendViaGmailBridge,
     buildEmailTemplate,
     resolveRecipientEmail,
     sendDocumentEmail,

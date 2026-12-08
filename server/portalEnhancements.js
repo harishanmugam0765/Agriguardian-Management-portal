@@ -1183,6 +1183,17 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
           ? adminControl.encryptSecret(String(b.smtp_pass).trim())
           : (prev?.smtp_pass_enc || '');
 
+        const bridgeUrl = String(b.gmail_bridge_url ?? prev?.gmail_bridge_url ?? '').trim();
+        if (bridgeUrl && !/^https:\/\/script\.google\.com\/macros\/s\//i.test(bridgeUrl)) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Gmail HTTPS Bridge URL must be a valid Google Apps Script Web App URL starting with https://script.google.com/macros/s/...'
+          });
+        }
+        const bridgeSecretEnc = (b.gmail_bridge_secret && String(b.gmail_bridge_secret).trim())
+          ? adminControl.encryptSecret(String(b.gmail_bridge_secret).trim())
+          : (prev?.gmail_bridge_secret_enc || '');
+
         const host = String(b.smtp_host || emailService.COMPANY_GMAIL_HOST).trim() || emailService.COMPANY_GMAIL_HOST;
         const port = parseInt(b.smtp_port, 10) || emailService.COMPANY_GMAIL_PORT;
         const secure = b.smtp_secure ? 1 : 0;
@@ -1190,6 +1201,7 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
         await run(
           `UPDATE email_settings SET
             smtp_host = ?, smtp_port = ?, smtp_secure = ?, smtp_user = ?, smtp_pass_enc = ?,
+            gmail_bridge_url = ?, gmail_bridge_secret_enc = ?,
             from_name = ?, from_email = ?, reply_to = ?, updated_by = ?, updated_at = ?
            WHERE id = 1`,
           [
@@ -1198,6 +1210,8 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
             secure,
             emailService.COMPANY_GMAIL_ADDRESS,
             passEnc,
+            bridgeUrl,
+            bridgeSecretEnc,
             String(b.from_name || emailService.COMPANY_SENDER_NAME).trim(),
             emailService.COMPANY_GMAIL_ADDRESS,
             emailService.COMPANY_GMAIL_ADDRESS,
@@ -1214,13 +1228,19 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
           recordType: 'Email Settings',
           recordId: 'SMTP-CONFIG',
           documentNumber: 'SMTP-CONFIG',
-          newValue: { smtp_host: host, smtp_port: port, smtp_user: emailService.COMPANY_GMAIL_ADDRESS, from_email: emailService.COMPANY_GMAIL_ADDRESS },
-          details: `Updated AgriGuardian Gmail SMTP configuration (${host}:${port} / ${emailService.COMPANY_GMAIL_ADDRESS})`,
+          newValue: {
+            smtp_host: host,
+            smtp_port: port,
+            smtp_user: emailService.COMPANY_GMAIL_ADDRESS,
+            from_email: emailService.COMPANY_GMAIL_ADDRESS,
+            bridge_configured: Boolean(bridgeUrl && bridgeSecretEnc)
+          },
+          details: `Updated AgriGuardian Gmail delivery configuration (${bridgeUrl ? 'HTTPS Bridge Port 443' : `${host}:${port}`} / ${emailService.COMPANY_GMAIL_ADDRESS})`,
           actionResult: 'Success'
         });
 
         const updated = await emailService.getSmtpConfig({ includePassword: false });
-        res.json({ ok: true, settings: updated, message: `Gmail SMTP settings for ${emailService.COMPANY_GMAIL_ADDRESS} saved securely.` });
+        res.json({ ok: true, settings: updated, message: `Gmail delivery settings for ${emailService.COMPANY_GMAIL_ADDRESS} saved securely.` });
       } catch (err) {
         res.status(500).json({ ok: false, error: err.message });
       }
@@ -1232,20 +1252,41 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
         if (!cfg.configured) {
           return res.status(400).json({
             ok: false,
-            error: `Gmail App Password for ${emailService.COMPANY_GMAIL_ADDRESS} must be saved before testing SMTP connection.`
+            error: `Please save either the Gmail HTTPS Bridge URL + Secret (recommended for Render Free Tier) or Gmail App Password for ${emailService.COMPANY_GMAIL_ADDRESS} before testing.`
           });
         }
+
+        if (cfg.bridge_configured) {
+          const check = await emailService.sendViaGmailBridge({
+            bridgeUrl: cfg.gmail_bridge_url,
+            bridgeSecret: cfg.gmail_bridge_secret,
+            verifyOnly: true
+          });
+          return res.json({
+            ok: true,
+            mode: 'gmail_https_bridge',
+            message: `AgriGuardian Gmail HTTPS Bridge (Port 443) verified successfully! Active sender: ${check.sender || cfg.from_email}.`
+          });
+        }
+
         const transporter = nodemailer.createTransport({
           host: cfg.smtp_host,
           port: cfg.smtp_port,
           secure: cfg.smtp_secure,
           requireTLS: !cfg.smtp_secure,
+          family: 4,
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
           auth: { user: cfg.smtp_user, pass: cfg.smtp_pass }
         });
         await transporter.verify();
-        res.json({ ok: true, message: `Gmail SMTP connection verified successfully for ${cfg.smtp_user} (${cfg.smtp_host}:${cfg.smtp_port}, ${cfg.encryption}).` });
+        res.json({ ok: true, mode: 'gmail_smtp', message: `Gmail SMTP connection verified successfully for ${cfg.smtp_user} (${cfg.smtp_host}:${cfg.smtp_port}, ${cfg.encryption}).` });
       } catch (err) {
-        res.status(502).json({ ok: false, error: `Gmail SMTP verification failed: ${err.message}` });
+        const isTimeout = /timeout|ETIMEDOUT/i.test(String(err.message || ''));
+        const msg = isTimeout
+          ? 'Connection timeout on SMTP port 587/465 — Render Free Tier blocks outbound SMTP ports. Use the free 1-minute Gmail HTTPS Bridge (Port 443) below to send directly from agriguardians@gmail.com!'
+          : `Gmail verification failed: ${err.message}`;
+        res.status(502).json({ ok: false, error: msg });
       }
     });
 

@@ -1070,6 +1070,8 @@
     const res = await window.API.get('/api/admin/email-settings');
     if (!res || !res.ok) return;
     const s = res.settings || {};
+    if (document.getElementById('gmail-bridge-url')) document.getElementById('gmail-bridge-url').value = s.gmail_bridge_url || '';
+    if (document.getElementById('gmail-bridge-secret')) document.getElementById('gmail-bridge-secret').value = '';
     document.getElementById('smtp-host').value = s.smtp_host || 'smtp.gmail.com';
     document.getElementById('smtp-port').value = s.smtp_port || 587;
     document.getElementById('smtp-user').value = 'agriguardians@gmail.com';
@@ -1081,9 +1083,11 @@
 
     const callout = document.getElementById('smtp-status-callout');
     if (callout) {
-      callout.innerHTML = s.configured
-        ? `✅ <strong>AgriGuardian Gmail SMTP Active:</strong> Official documents will be sent from <code>agriguardians@gmail.com</code> via <code>${esc(s.smtp_host)}:${s.smtp_port} (${esc(s.encryption || 'STARTTLS')})</code>. Stored App Password is encrypted with AES-256-GCM.`
-        : `📧 <strong>Gmail App Password Needed:</strong> Official sender is locked to <code>agriguardians@gmail.com</code> (<code>smtp.gmail.com:587 STARTTLS</code>). Paste the 16-character Gmail App Password below (or set <code>GMAIL_APP_PASSWORD</code> in server environment variables) and click <strong>Save Gmail Settings</strong>.`;
+      callout.innerHTML = s.bridge_configured
+        ? `✅ <strong>AgriGuardian Gmail HTTPS Bridge Active (Port 443 — Render Free Tier Ready):</strong> Official documents send natively from <code>agriguardians@gmail.com</code> with real A4 PDF attachments.`
+        : s.smtp_configured
+          ? `⚠️ <strong>Gmail SMTP Configured (${esc(s.smtp_host)}:${s.smtp_port}):</strong> Works locally & on Render Paid plans. If hosted on <strong>Render Free Tier</strong> (which blocks ports 465/587), configure the <strong>Gmail HTTPS Bridge (Port 443)</strong> below.`
+          : `📧 <strong>Gmail Setup Needed:</strong> On Render Free Tier, paste your <strong>Gmail Apps Script Web App URL + Bridge Secret</strong> below (or set <code>GMAIL_BRIDGE_URL</code> and <code>GMAIL_BRIDGE_SECRET</code> in Render Environment Variables) to send natively from <code>agriguardians@gmail.com</code> over HTTPS Port 443.`;
     }
   }
 
@@ -1317,10 +1321,12 @@
       }
     });
 
-    // Admin Gmail SMTP Settings Save & Test
+    // Admin Gmail Settings Save & Test
     document.getElementById('form-admin-email-settings')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const res = await window.API.put('/api/admin/email-settings', {
+        gmail_bridge_url: document.getElementById('gmail-bridge-url')?.value.trim() || '',
+        gmail_bridge_secret: document.getElementById('gmail-bridge-secret')?.value || '',
         smtp_host: document.getElementById('smtp-host').value.trim() || 'smtp.gmail.com',
         smtp_port: parseInt(document.getElementById('smtp-port').value || '587', 10),
         smtp_secure: document.getElementById('smtp-secure').checked,
