@@ -150,7 +150,9 @@ function drawPortraitFooter(doc, ctx, docRef) {
   const pageW = doc.page.width;
   const pageH = doc.page.height;
   const margin = 42;
-  const footerY = pageH - 34;
+  const footerY = pageH - 30;
+  const prevBottom = doc.page.margins.bottom;
+  doc.page.margins.bottom = 0;
 
   doc.moveTo(margin, footerY - 6).lineTo(pageW - margin, footerY - 6).lineWidth(0.5).strokeColor(COLORS.border).stroke();
   doc.fillColor(COLORS.muted).font('Helvetica').fontSize(7)
@@ -159,6 +161,7 @@ function drawPortraitFooter(doc, ctx, docRef) {
       margin, footerY,
       { width: pageW - margin * 2, align: 'center', lineBreak: false }
     );
+  doc.page.margins.bottom = prevBottom;
 }
 
 function ensureSpace(doc, ctx, docLabel, docRef, neededHeight) {
@@ -645,6 +648,179 @@ function renderReceiptPdf(doc, record, ctx) {
   drawPortraitFooter(doc, ctx, docRef);
 }
 
+function formatFormalDate(dateStr) {
+  if (!dateStr) return new Date().toISOString().substring(0, 10);
+  const m = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(dateStr).toUpperCase();
+  const year = parseInt(m[1], 10);
+  const monthIdx = parseInt(m[2], 10) - 1;
+  const day = parseInt(m[3], 10);
+  const months = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+  const suf = (day % 10 === 1 && day !== 11) ? 'ST' : (day % 10 === 2 && day !== 12) ? 'ND' : (day % 10 === 3 && day !== 13) ? 'RD' : 'TH';
+  return `${day}${suf} ${months[monthIdx] || ''} ${year}`;
+}
+
+// ---------------------------------------------------------------------------
+// 2B. INTERNSHIP OFFER LETTER PDF (Exact Official AgriGuardian Format — 1 Page)
+// ---------------------------------------------------------------------------
+function renderInternshipOfferLetterPdf(doc, record, ctx) {
+  const pageW = doc.page.width;
+  const pageH = doc.page.height;
+  const margin = 48;
+  const contentW = pageW - margin * 2;
+  const docRef = record.doc_no || 'AG-INT-OFF-2026-0001';
+
+  let meta = {};
+  try { meta = typeof record.meta_json === 'string' ? JSON.parse(record.meta_json) : (record.meta_json || {}); } catch (_) {}
+
+  // 1. Full-bleed green gradient top bar (matches .letter-top-art)
+  const grad = doc.linearGradient(0, 0, pageW, 0);
+  grad.stop(0, '#0e6236').stop(0.5, '#15803d').stop(1, '#4ade80');
+  doc.rect(0, 0, pageW, 24).fill(grad);
+
+  // 2. Centered Shield Logo + Company Name + CIN (matches .letter-header)
+  drawSafeImage(doc, ctx.company_logo, pageW / 2 - 28, 36, { fit: [56, 56], align: 'center' });
+
+  doc.fillColor('#0e6236').font('Helvetica-Bold').fontSize(17.5)
+    .text(String(ctx.company_name || 'AGRIGUARDIAN PRIVATE LIMITED').toUpperCase(), margin, 98, {
+      width: contentW, align: 'center', characterSpacing: 0.8
+    });
+
+  doc.fillColor('#4b5563').font('Courier-Bold').fontSize(8.8)
+    .text(`CIN: ${ctx.cin || 'U01639TN2026PTC194498'}`, margin, 121, {
+      width: contentW, align: 'center'
+    });
+
+  // 3. Centered Title + Dark Green Underline Rule (matches .letter-doc-title)
+  doc.fillColor('#111827').font('Helvetica-Bold').fontSize(15.5)
+    .text('INTERNSHIP OFFER LETTER', margin, 144, {
+      width: contentW, align: 'center', characterSpacing: 1.2
+    });
+  doc.moveTo(margin, 166).lineTo(pageW - margin, 166).lineWidth(1.8).strokeColor('#0e6236').stroke();
+
+  // 4. Two-Column Recipient (Left) & Date + Ref Pill (Right)
+  const metaY = 180;
+  doc.fillColor('#111827').font('Helvetica-Bold').fontSize(9.5)
+    .text('To', margin, metaY, { width: 290 });
+  doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(11)
+    .text(record.recipient_name || 'Candidate Name', margin, metaY + 14, { width: 290 });
+  const instLine = record.recipient_sub || meta.recipient_sub || meta.college || '';
+  if (instLine) {
+    doc.fillColor('#374151').font('Helvetica').fontSize(9.5)
+      .text(instLine, margin, metaY + 29, { width: 290 });
+  }
+  const leftEndY = Math.max(doc.y, metaY + 42);
+
+  // Right side: Formal Date + Rounded Ref Code Pill
+  const formattedDate = formatFormalDate(record.issue_date);
+  doc.fillColor('#111827').font('Helvetica-Bold').fontSize(9.5)
+    .text(formattedDate, pageW - margin - 200, metaY, { width: 200, align: 'right' });
+
+  doc.font('Courier-Bold').fontSize(8.2);
+  const pillTextW = doc.widthOfString(docRef);
+  const pillW = Math.max(pillTextW + 18, 118);
+  const pillX = pageW - margin - pillW;
+  const pillY = metaY + 16;
+  doc.roundedRect(pillX, pillY, pillW, 18, 4).fillAndStroke('#ecfdf5', '#a7f3d0');
+  doc.fillColor('#065f46').font('Courier-Bold').fontSize(8.2)
+    .text(docRef, pillX, pillY + 5, { width: pillW, align: 'center', lineBreak: false });
+
+  // 5. Body Paragraphs (matches official Internship Offer Letter copy & layout)
+  let bodyY = Math.max(leftEndY + 14, pillY + 30);
+  doc.y = bodyY;
+
+  const rawBody = String(record.body || '').trim();
+  const paragraphs = rawBody
+    ? rawBody.split(/\n\n+/).map(p => p.trim()).filter(Boolean)
+    : [
+        `Welcome to ${ctx.company_name},`,
+        `Congratulations! We are delighted to make you an offer as ${meta.designation || meta.domain || 'Intern'}. This Internship offer letter confirms your selection for the ${meta.designation || meta.domain || 'Technical'} Internship at ${ctx.company_name} effective from ${meta.start_date || record.issue_date} to ${meta.end_date || record.valid_until || 'as agreed'}.`,
+        'Your internship will embrace orientation and give emphasis on learning new skills with a deeper understanding of concepts through hands-on application. We look forward to a worthwhile and fruitful association.',
+        'Wishing you the most enjoyable and truly meaningful internship program experience.'
+      ];
+
+  // Auto-fit font size slightly if user wrote extra-long custom paragraphs so standard letters stay cleanly on 1 page
+  const totalChars = paragraphs.join(' ').length;
+  const bodyFontSize = totalChars > 1150 ? 9.1 : 10;
+  const bodyLineGap = totalChars > 1150 ? 2.6 : 4;
+  const paraGap = totalChars > 1150 ? 7 : 10;
+
+  // Ensure opening greeting if custom text doesn't start with Welcome/Dear
+  if (rawBody && !/^(welcome|dear)\b/i.test(paragraphs[0])) {
+    doc.fillColor('#111827').font('Helvetica-Bold').fontSize(bodyFontSize)
+      .text(`Welcome to ${ctx.company_name},`, margin, doc.y, { width: contentW });
+    doc.y += paraGap;
+  }
+
+  for (let i = 0; i < paragraphs.length; i++) {
+    const para = paragraphs[i];
+    const isGreeting = i === 0 && /^(welcome|dear)\b/i.test(para) && para.length < 90;
+    const isClauseTitle = /^\d+\.\s/.test(para) && para.length < 90 && !para.includes('\n');
+
+    // Only break page if genuinely overflowing past signature reservation on a multi-page custom letter
+    if (doc.y > pageH - 220 && i < paragraphs.length - 1 && totalChars > 1600) {
+      doc.addPage({ size: 'A4', margin: 48 });
+      doc.y = 54;
+    }
+
+    if (isGreeting) {
+      doc.fillColor('#111827').font('Helvetica-Bold').fontSize(bodyFontSize)
+        .text(para, margin, doc.y, { width: contentW, lineGap: bodyLineGap });
+    } else if (isClauseTitle) {
+      doc.fillColor('#0e6236').font('Helvetica-Bold').fontSize(bodyFontSize)
+        .text(para, margin, doc.y, { width: contentW, lineGap: 2 });
+    } else {
+      doc.fillColor('#1f2937').font('Helvetica').fontSize(bodyFontSize)
+        .text(para, margin, doc.y, { width: contentW, lineGap: bodyLineGap, align: 'justify' });
+    }
+    doc.y += paraGap;
+  }
+
+  // 6. Sincerely + Handwritten Signature Block (left-aligned, matching official template)
+  const sig = ctx.signatory;
+  const sigStartY = Math.min(Math.max(doc.y + 8, 520), pageH - 215);
+  doc.fillColor('#1f2937').font('Helvetica').fontSize(9.8)
+    .text('Sincerely,', margin, sigStartY, { width: 220 });
+
+  drawSafeImage(doc, sig.signature_asset, margin, sigStartY + 16, { fit: [135, 42] });
+
+  doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10)
+    .text(String(sig.full_name || 'SAIVIGNESH R V').toUpperCase(), margin, sigStartY + 62, { width: 240 });
+  doc.fillColor('#4b5563').font('Helvetica').fontSize(8.2)
+    .text(String(sig.designation || 'FOUNDER & CEO').toUpperCase(), margin, sigStartY + 75, { width: 240 });
+
+  // 7. Bottom Footer Stamps Row (Official Seal | MSME Badge | Contact Details)
+  const prevBottom = doc.page.margins.bottom;
+  doc.page.margins.bottom = 0;
+
+  const stampY = pageH - 108;
+  doc.moveTo(margin, stampY - 12).lineTo(pageW - margin, stampY - 12).lineWidth(0.5).strokeColor('#e2e8f0').stroke();
+
+  // Left: Official Corporate Seal
+  drawSafeImage(doc, 'logo-seal.png', margin, stampY, { fit: [68, 68] });
+
+  // Center: MSME Recognition Badge
+  const msmeW = 210;
+  const msmeX = pageW / 2 - msmeW / 2;
+  doc.fillColor('#6b7280').font('Helvetica-Bold').fontSize(7)
+    .text('GOVERNMENT OF INDIA', msmeX, stampY + 10, { width: msmeW, align: 'center', lineBreak: false });
+  doc.fillColor('#1e3a8a').font('Helvetica-Bold').fontSize(15)
+    .text('MSME', msmeX, stampY + 21, { width: msmeW, align: 'center', characterSpacing: 1.5, lineBreak: false });
+  doc.fillColor('#6b7280').font('Helvetica').fontSize(6.2)
+    .text('MINISTRY OF MICRO, SMALL & MEDIUM ENTERPRISES', msmeX, stampY + 40, { width: msmeW, align: 'center', lineBreak: false });
+
+  // Right: Contact Phone & Official Email
+  const contactX = pageW - margin - 170;
+  doc.fillColor('#4b5563').font('Helvetica').fontSize(8.2)
+    .text(`Phone: ${ctx.phone || '+91 8072078836'}`, contactX, stampY + 18, { width: 170, align: 'right', lineBreak: false });
+  doc.fillColor('#0e6236').font('Helvetica-Bold').fontSize(8.2)
+    .text(`Email: ${ctx.email || 'agriguardians@gmail.com'}`, contactX, stampY + 32, { width: 170, align: 'right', lineBreak: false });
+  doc.fillColor('#6b7280').font('Helvetica').fontSize(7.2)
+    .text(`CIN: ${ctx.cin || 'U01639TN2026PTC194498'}`, contactX, stampY + 46, { width: 170, align: 'right', lineBreak: false });
+
+  doc.page.margins.bottom = prevBottom;
+}
+
 // ---------------------------------------------------------------------------
 // PUBLIC BUFFER GENERATOR
 // ---------------------------------------------------------------------------
@@ -656,16 +832,18 @@ function generatePdfBuffer({ type, record, company, signatory }) {
         catch (_) { return null; }
       })();
 
+      const docTypeLower = String(record.doc_type || '').toLowerCase();
       const isFinancial = ['quotation', 'invoice', 'receipt'].includes(type);
-      const isCert = type === 'document' && String(record.doc_type || '').toLowerCase().includes('cert')
-        && !String(record.doc_type || '').toLowerCase().includes('salary')
-        && !String(record.doc_type || '').toLowerCase().includes('experience');
+      const isCert = type === 'document' && docTypeLower.includes('cert')
+        && !docTypeLower.includes('salary')
+        && !docTypeLower.includes('experience');
+      const isInternOffer = type === 'document' && docTypeLower.includes('intern') && docTypeLower.includes('offer');
 
       const ctx = resolveBrandContext(snapshot, company, signatory, isFinancial);
       const doc = new PDFDocument({
         size: 'A4',
         layout: isCert ? 'landscape' : 'portrait',
-        margin: isCert ? 24 : 42,
+        margin: isCert ? 24 : (isInternOffer ? 48 : 42),
         info: {
           Title: record.doc_no || record.quote_no || record.invoice_no || record.receipt_no || 'AgriGuardian Official Document',
           Author: ctx.company_name,
@@ -680,6 +858,8 @@ function generatePdfBuffer({ type, record, company, signatory }) {
 
       if (isCert) {
         renderCertificatePdf(doc, record, ctx);
+      } else if (isInternOffer) {
+        renderInternshipOfferLetterPdf(doc, record, ctx);
       } else if (type === 'quotation' || type === 'invoice') {
         renderBillingPdf(doc, record, type, ctx);
       } else if (type === 'receipt') {

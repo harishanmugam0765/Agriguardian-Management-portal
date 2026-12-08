@@ -479,19 +479,43 @@ async function runTests() {
       assert.ok(r.contentType.includes('application/pdf'), `${chk.label} wrong content-type: ${r.contentType}`);
       assert.strictEqual(r.buf.subarray(0, 5).toString('utf8'), '%PDF-', `${chk.label} missing %PDF- magic header`);
       assert.ok(r.buf.length > 2000, `${chk.label} unexpectedly small (${r.buf.length} bytes)`);
+      // Verify standard Internship Offer Letter fits cleanly on 1 single A4 page (zero phantom page 2)
+      if (chk.label === 'Internship Offer Letter PDF') {
+        const pageMatches = r.buf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) || [];
+        assert.strictEqual(pageMatches.length, 1, `Expected Internship Offer Letter PDF to be strictly 1 page, got ${pageMatches.length}`);
+      }
     }
-    pass('All 7 real A4 PDF document types (including Landscape certificate & 16-item multi-page quotation) generated valid binary PDFs');
+    pass('All 7 real A4 PDF document types (incl. 1-page official Internship Offer Letter, Landscape certificate & 16-item quotation) verified');
 
     // -----------------------------------------------------------------------
-    // 7. DIRECT EMAIL SENDING (HONEST FAILURE WHEN UNCONFIGURED + REAL MIME PDF ATTACHMENT VERIFICATION)
+    // 7. DIRECT GMAIL EMAIL SENDING (agriguardians@gmail.com, RBAC, VALIDATION, RESEND & MIME PDF)
     // -----------------------------------------------------------------------
     const tmplRes = await api('GET', `/api/email-template/quotation/${qId}`, { token: financeAuth.token });
     assert.strictEqual(tmplRes.status, 200, JSON.stringify(tmplRes.data));
     assert.strictEqual(tmplRes.data.to, 'procurement@tnagritech.org');
+    assert.strictEqual(tmplRes.data.from_email, 'agriguardians@gmail.com');
+    assert.strictEqual(tmplRes.data.subject, 'Quotation – AgriGuardian Private Limited');
     assert.strictEqual(tmplRes.data.smtp_configured, false);
     const pdfName = tmplRes.data.attachment_filename || tmplRes.data.filename;
     assert.ok(pdfName && pdfName.endsWith('.pdf'), `Expected .pdf filename, got ${pdfName}`);
 
+    const internTmplRes = await api('GET', `/api/email-template/document/${internOfferDoc.data.id}`, { token: hrAuth.token });
+    assert.strictEqual(internTmplRes.status, 200);
+    assert.strictEqual(internTmplRes.data.subject, 'Internship Offer Letter – AgriGuardian Private Limited');
+
+    // RBAC email send permissions: Staff blocked, HR blocked from quotation, Finance blocked from offer letter
+    assert.strictEqual((await api('POST', '/api/send-document-email', { token: staff1Auth.token, body: { type: 'document', record_id: internOfferDoc.data.id, to: 'test@example.com' } })).status, 403);
+    assert.strictEqual((await api('POST', '/api/send-document-email', { token: hrAuth.token, body: { type: 'quotation', record_id: qId, to: 'test@example.com' } })).status, 403);
+    assert.strictEqual((await api('POST', '/api/send-document-email', { token: financeAuth.token, body: { type: 'document', record_id: internOfferDoc.data.id, to: 'test@example.com' } })).status, 403);
+
+    // Invalid recipient email rejected with 400
+    const badEmailRes = await api('POST', '/api/send-document-email', {
+      token: financeAuth.token,
+      body: { type: 'quotation', record_id: qId, to: 'not-a-valid-email' }
+    });
+    assert.strictEqual(badEmailRes.status, 400);
+
+    // Unconfigured Gmail App Password returns honest 503 and logs Failed with sender agriguardians@gmail.com
     const unconfSend = await api('POST', '/api/send-document-email', {
       token: financeAuth.token,
       body: {
@@ -502,16 +526,25 @@ async function runTests() {
         body: tmplRes.data.body
       }
     });
-    assert.strictEqual(unconfSend.status, 503, `Expected honest 503 when SMTP unconfigured, got ${unconfSend.status}`);
+    assert.strictEqual(unconfSend.status, 503, `Expected honest 503 when Gmail App Password unconfigured, got ${unconfSend.status}`);
     assert.strictEqual(unconfSend.data.ok, false);
+    assert.strictEqual(unconfSend.data.sender_email, 'agriguardians@gmail.com');
 
-    // Confirm email_logs recorded 'Failed' (NEVER faked 'Sent')
-    const logsRes = await api('GET', '/api/email-logs', { token: financeAuth.token });
+    // Confirm email_logs recorded all required fields & supports per-document filtering + Resend endpoint
+    const logsRes = await api('GET', `/api/email-logs?record_type=quotation&record_id=${qId}`, { token: financeAuth.token });
     assert.strictEqual(logsRes.status, 200);
     const latestLog = logsRes.data[0];
     assert.strictEqual(latestLog.status, 'Failed');
+    assert.strictEqual(latestLog.sender_email, 'agriguardians@gmail.com');
+    assert.strictEqual(latestLog.recipient, 'procurement@tnagritech.org');
+    assert.ok(latestLog.error_message && latestLog.error_message.includes('agriguardians@gmail.com'));
 
-    // Verify real Nodemailer MIME message assembly with our actual generated PDF buffer using streamTransport
+    // Resend failed attempt also honestly fails with 503 when still unconfigured (never fakes Sent)
+    const resendRes = await api('POST', `/api/email-logs/${latestLog.id}/resend`, { token: financeAuth.token, body: {} });
+    assert.strictEqual(resendRes.status, 503);
+    assert.strictEqual(resendRes.data.ok, false);
+
+    // Verify real Nodemailer MIME message assembly from agriguardians@gmail.com with our actual PDF buffer
     const quotePdf = await fetchRaw(`/api/pdf/quotation/${qId}`, financeAuth.token);
     const streamTx = nodemailer.createTransport({ streamTransport: true, newline: 'unix', buffer: true });
     const mimeInfo = await streamTx.sendMail({
@@ -522,12 +555,13 @@ async function runTests() {
       attachments: [{ filename: pdfName, content: quotePdf.buf, contentType: 'application/pdf' }]
     });
     const rawMime = mimeInfo.message.toString('utf8');
+    assert.ok(rawMime.includes('From: AgriGuardian Private Limited <agriguardians@gmail.com>'));
     assert.ok(rawMime.includes('Content-Type: application/pdf'));
     assert.ok(rawMime.includes(pdfName));
-    pass('Direct Email service honestly reports 503 + logs Failed when SMTP unconfigured, and Nodemailer MIME PDF attachment assembly verified');
+    pass('Direct Gmail email (agriguardians@gmail.com enforcement, exact subjects, RBAC, recipient validation, honest 503, resend & MIME PDF attachment) verified');
 
     // -----------------------------------------------------------------------
-    // 8. ROLE-SPECIFIC DASHBOARDS, ADMIN SMTP SETTINGS (ENCRYPTED), DB BACKUP & RESTART PERSISTENCE
+    // 8. ROLE-SPECIFIC DASHBOARDS, ADMIN GMAIL SMTP SETTINGS (ENCRYPTED), DB BACKUP & RESTART PERSISTENCE
     // -----------------------------------------------------------------------
     for (const [roleLabel, tok] of [
       ['Staff', staff1Auth.token],
@@ -541,25 +575,40 @@ async function runTests() {
       assert.strictEqual(dashRes.data.role, roleLabel);
     }
 
-    // Admin saves SMTP settings -> password encrypted & never returned
+    // Personal/alternate sender email MUST be rejected with 400
+    const rejectPersonal = await api('PUT', '/api/admin/email-settings', {
+      token: adminAuth.token,
+      body: {
+        smtp_host: 'smtp.gmail.com',
+        smtp_port: 587,
+        smtp_user: 'someone.personal@gmail.com',
+        from_email: 'someone.personal@gmail.com',
+        smtp_pass: 'abcd efgh ijkl mnop'
+      }
+    });
+    assert.strictEqual(rejectPersonal.status, 400);
+
+    // Admin saves official agriguardians@gmail.com Gmail SMTP settings -> App Password encrypted & never returned
     const saveSmtp = await api('PUT', '/api/admin/email-settings', {
       token: adminAuth.token,
       body: {
-        smtp_host: 'smtp.example.org',
+        smtp_host: 'smtp.gmail.com',
         smtp_port: 587,
         smtp_secure: false,
-        smtp_user: 'ops@agriguardian.in',
-        smtp_pass: 'SuperSecretAppPass!2026',
+        smtp_user: 'agriguardians@gmail.com',
+        smtp_pass: 'SuperSecretGmailAppPass2026',
         from_name: 'AgriGuardian Private Limited',
-        from_email: 'ops@agriguardian.in'
+        from_email: 'agriguardians@gmail.com'
       }
     });
-    assert.strictEqual(saveSmtp.status, 200);
+    assert.strictEqual(saveSmtp.status, 200, JSON.stringify(saveSmtp.data));
     const getSmtp = await api('GET', '/api/admin/email-settings', { token: adminAuth.token });
     assert.strictEqual(getSmtp.status, 200);
     assert.strictEqual(getSmtp.data.settings.configured, true);
+    assert.strictEqual(getSmtp.data.settings.smtp_user, 'agriguardians@gmail.com');
+    assert.strictEqual(getSmtp.data.settings.encryption, 'STARTTLS');
     assert.strictEqual(getSmtp.data.settings.smtp_pass, undefined);
-    assert.ok(!JSON.stringify(getSmtp.data).includes('SuperSecretAppPass!2026'));
+    assert.ok(!JSON.stringify(getSmtp.data).includes('SuperSecretGmailAppPass2026'));
 
     // Admin downloads SQLite DB Backup
     const backup = await fetchRaw('/api/admin/backup', adminAuth.token);

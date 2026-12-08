@@ -893,11 +893,11 @@
       <section class="portal-section" id="sec-emails">
         <div class="manual-banner">
           <div class="manual-banner-content">
-            <h3><span class="sop-badge">SOP-08</span> Transactional Email & PDF Delivery Dispatch</h3>
-            <p>Direct email delivery of issued documents to clients, students, and employees with delivery tracking.</p>
+            <h3><span class="sop-badge">SOP-08</span> Official AgriGuardian Gmail Delivery &amp; Audit History</h3>
+            <p>All official documents are dispatched exclusively from <code>agriguardians@gmail.com</code> via Gmail SMTP (<code>smtp.gmail.com:587 STARTTLS</code>) with real A4 PDF attachments.</p>
           </div>
           <div>
-            <button class="btn btn-primary btn-sm" id="btn-trigger-email-modal">+ Send Official Email</button>
+            <button class="btn btn-secondary btn-sm" onclick="loadEmails()">↻ Refresh History</button>
           </div>
         </div>
 
@@ -906,12 +906,13 @@
             <table class="enterprise-table">
               <thead>
                 <tr>
-                  <th>Message ID</th>
+                  <th>Sender</th>
                   <th>Recipient</th>
-                  <th>Subject</th>
-                  <th>Document Ref</th>
+                  <th>Document Type &amp; No.</th>
+                  <th>Subject &amp; Status Details</th>
                   <th>Delivery Status</th>
-                  <th>Sent Timestamp</th>
+                  <th>Date &amp; Time</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody id="table-emails">
@@ -1114,53 +1115,53 @@
 
             <hr style="margin:1.75rem 0; border:none; border-top:1px solid var(--border-color);">
 
-            <!-- EMAIL / SMTP CONFIGURATION (ADMIN ONLY) -->
+            <!-- EMAIL / GMAIL SMTP CONFIGURATION (ADMIN ONLY) -->
             <form id="form-admin-email-settings" class="admin-settings-form">
               <fieldset class="admin-fieldset">
-                <legend>Direct Email &amp; SMTP Delivery Configuration</legend>
+                <legend>Official AgriGuardian Gmail SMTP Configuration (agriguardians@gmail.com)</legend>
                 <div class="admin-info-callout" id="smtp-status-callout" style="margin-bottom:1rem;">
-                  📧 Configure your official SMTP credentials (Gmail App Password, Zoho Mail, Workspace, or Custom SMTP) to send official PDF documents directly from this portal. Passwords are encrypted at rest with AES-256-GCM and never returned to the browser.
+                  📧 All official documents are sent exclusively from <strong>agriguardians@gmail.com</strong> via Gmail SMTP (<code>smtp.gmail.com</code>, Port <code>587</code>, <code>STARTTLS</code>). Enter the 16-character <strong>Gmail App Password</strong> generated from Google Account → Security → 2-Step Verification → App Passwords (or set <code>GMAIL_APP_PASSWORD</code> in server environment variables). The App Password is encrypted with AES-256-GCM at rest and never exposed in frontend code.
                 </div>
                 <div class="form-grid">
                   <div class="form-group">
                     <label class="form-label" for="smtp-host">SMTP Host *</label>
-                    <input type="text" class="form-input" id="smtp-host" placeholder="e.g. smtp.gmail.com">
+                    <input type="text" class="form-input" id="smtp-host" value="smtp.gmail.com" placeholder="smtp.gmail.com" required>
                   </div>
                   <div class="form-group">
                     <label class="form-label" for="smtp-port">SMTP Port *</label>
-                    <input type="number" class="form-input" id="smtp-port" value="587" placeholder="587 or 465">
+                    <input type="number" class="form-input" id="smtp-port" value="587" placeholder="587" required>
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="smtp-user">SMTP Username / Email *</label>
-                    <input type="email" class="form-input" id="smtp-user" placeholder="e.g. agriguardians@gmail.com">
+                    <label class="form-label" for="smtp-user">Official Gmail Username (Locked)</label>
+                    <input type="email" class="form-input" id="smtp-user" value="agriguardians@gmail.com" readonly style="opacity:0.85; cursor:not-allowed;">
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="smtp-pass">SMTP Password / App Password</label>
-                    <input type="password" class="form-input" id="smtp-pass" autocomplete="new-password" placeholder="Leave blank to keep stored encrypted password">
+                    <label class="form-label" for="smtp-pass">Gmail App Password (16 characters)</label>
+                    <input type="password" class="form-input" id="smtp-pass" autocomplete="new-password" placeholder="Leave blank to keep stored encrypted App Password">
                   </div>
                   <div class="form-group">
                     <label class="form-label" for="smtp-from-name">Sender Display Name</label>
-                    <input type="text" class="form-input" id="smtp-from-name" placeholder="AgriGuardian Private Limited">
+                    <input type="text" class="form-input" id="smtp-from-name" value="AgriGuardian Private Limited" placeholder="AgriGuardian Private Limited">
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="smtp-from-email">From Email Address</label>
-                    <input type="email" class="form-input" id="smtp-from-email" placeholder="agriguardians@gmail.com">
+                    <label class="form-label" for="smtp-from-email">Official Sender Email (Locked)</label>
+                    <input type="email" class="form-input" id="smtp-from-email" value="agriguardians@gmail.com" readonly style="opacity:0.85; cursor:not-allowed;">
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="smtp-reply-to">Reply-To Address</label>
-                    <input type="email" class="form-input" id="smtp-reply-to" placeholder="agriguardians@gmail.com">
+                    <label class="form-label" for="smtp-reply-to">Reply-To Address (Locked)</label>
+                    <input type="email" class="form-input" id="smtp-reply-to" value="agriguardians@gmail.com" readonly style="opacity:0.85; cursor:not-allowed;">
                   </div>
                   <div class="form-group" style="justify-content:center;">
                     <label style="display:flex; align-items:center; gap:0.5rem; font-weight:600; cursor:pointer; margin-top:1.1rem;">
                       <input type="checkbox" id="smtp-secure" style="width:18px; height:18px; accent-color:var(--primary);">
-                      Use Implicit TLS / SSL (Port 465)
+                      Use Implicit SSL (Port 465 — leave unchecked for Port 587 STARTTLS)
                     </label>
                   </div>
                 </div>
               </fieldset>
               <div class="admin-form-actions">
-                <button type="button" class="btn btn-secondary" id="btn-test-smtp">🔌 Test SMTP Connection</button>
-                <button type="submit" class="btn btn-primary" id="btn-save-smtp">💾 Save Email Settings</button>
+                <button type="button" class="btn btn-secondary" id="btn-test-smtp">🔌 Test Gmail SMTP Connection</button>
+                <button type="submit" class="btn btn-primary" id="btn-save-smtp">💾 Save Gmail Settings</button>
               </div>
             </form>
 
@@ -2768,41 +2769,52 @@
 
   <!-- MODAL: DIRECT EMAIL COMPOSER WITH AUTO-ATTACHED PDF -->
   <div class="modal-overlay" id="modal-send-email">
-    <div class="modal-card" style="max-width:680px;">
+    <div class="modal-card" style="max-width:720px;">
       <div class="modal-header">
-        <h3>Send Official Document via Email</h3>
+        <h3>Send Official Document from AgriGuardian Gmail</h3>
         <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-send-email')">✕</button>
       </div>
-      <form id="form-send-email">
+      <form id="form-send-email" novalidate>
         <input type="hidden" id="em-type">
         <input type="hidden" id="em-record-id">
-        <div class="modal-body">
+        <div class="modal-body" style="max-height:76vh; overflow-y:auto;">
           <div id="em-smtp-warning" class="admin-inline-alert hidden" role="alert" style="margin-bottom:0.9rem;"></div>
-          <div style="margin-bottom:0.9rem;">
+          <div id="em-feedback-alert" class="admin-inline-alert hidden" role="status" aria-live="polite" style="margin-bottom:0.9rem;"></div>
+
+          <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; justify-content:space-between; margin-bottom:0.9rem; padding:0.6rem 0.85rem; background:var(--bg-surface-subtle); border:1px solid var(--border-color); border-radius:8px;">
+            <span style="font-size:0.82rem;"><strong>From:</strong> AgriGuardian Private Limited &lt;<code>agriguardians@gmail.com</code>&gt;</span>
             <span class="attachment-chip" id="em-attachment-label">📎 Auto-attached A4 PDF: loading...</span>
           </div>
+
           <div class="form-grid">
             <div class="form-group">
-              <label class="form-label" for="em-to">Recipient Email *</label>
-              <input type="email" class="form-input" id="em-to" placeholder="recipient@domain.com" required>
+              <label class="form-label" for="em-to">Recipient Email Address (To) *</label>
+              <input type="email" class="form-input" id="em-to" placeholder="Enter or confirm recipient email (e.g. candidate@example.com)" required>
+              <small id="em-to-hint" style="color:var(--text-muted); font-size:0.74rem;">Auto-populated from saved records when available. Confirm or edit before clicking Send.</small>
             </div>
             <div class="form-group">
               <label class="form-label" for="em-cc">CC (Optional)</label>
               <input type="text" class="form-input" id="em-cc" placeholder="cc1@domain.com, cc2@domain.com">
             </div>
             <div class="form-group full-width">
-              <label class="form-label" for="em-subject">Subject *</label>
+              <label class="form-label" for="em-subject">Email Subject *</label>
               <input type="text" class="form-input" id="em-subject" required>
             </div>
             <div class="form-group full-width">
-              <label class="form-label" for="em-body">Email Message Body *</label>
-              <textarea class="form-textarea" id="em-body" rows="8" required></textarea>
+              <label class="form-label" for="em-body">Email Message *</label>
+              <textarea class="form-textarea" id="em-body" rows="7" required></textarea>
             </div>
+          </div>
+
+          <!-- PER-DOCUMENT EMAIL HISTORY -->
+          <div id="em-doc-history-wrap" style="margin-top:1rem; padding-top:0.85rem; border-top:1px solid var(--border-color);">
+            <strong style="font-size:0.82rem; color:var(--primary); display:block; margin-bottom:0.45rem;">Previous Email Attempts for This Document</strong>
+            <div id="em-doc-history-list" style="font-size:0.78rem; color:var(--text-muted);">No previous emails sent for this document.</div>
           </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" onclick="closeModal('modal-send-email')">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="btn-em-submit">📧 Send Email with PDF</button>
+          <button type="submit" class="btn btn-primary" id="btn-em-submit">📧 Confirm &amp; Send from agriguardians@gmail.com</button>
         </div>
       </form>
     </div>

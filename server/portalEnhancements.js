@@ -1111,7 +1111,7 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
 
     app.post('/api/send-document-email', adminControl.authenticateRequest, async (req, res) => {
       try {
-        const { type, record_id, to, subject, body } = req.body || {};
+        const { type, record_id, to, cc, subject, body } = req.body || {};
         const cleanType = String(type || 'document').toLowerCase();
         const isFinancial = ['quotation', 'invoice', 'receipt'].includes(cleanType);
         const reqModule = isFinancial ? 'quotations_invoices' : 'hr_documents';
@@ -1124,11 +1124,32 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
           type: cleanType,
           recordId: parseInt(record_id, 10),
           to,
+          cc,
           subject,
           body,
           actorUser: req.user
         });
 
+        res.status(result.statusCode || (result.ok ? 200 : 500)).json(result);
+      } catch (err) {
+        res.status(500).json({ ok: false, error: err.message });
+      }
+    });
+
+    app.post('/api/email-logs/:id/resend', adminControl.authenticateRequest, async (req, res) => {
+      try {
+        const logId = parseInt(req.params.id, 10);
+        const existing = await get(`SELECT * FROM email_logs WHERE id = ?`, [logId]);
+        if (!existing) return res.status(404).json({ ok: false, error: 'Email log record not found.' });
+
+        const cleanType = String(existing.record_type || 'document').toLowerCase();
+        const isFinancial = ['quotation', 'invoice', 'receipt'].includes(cleanType);
+        const reqModule = isFinancial ? 'quotations_invoices' : 'hr_documents';
+        if (!adminControl.hasPermission(req.user.permissions, reqModule, 'send')) {
+          return res.status(403).json({ ok: false, error: `Your role (${req.user.role}) is not authorized to resend this ${cleanType} email.` });
+        }
+
+        const result = await emailService.resendEmailLog(logId, { actorUser: req.user });
         res.status(result.statusCode || (result.ok ? 200 : 500)).json(result);
       } catch (err) {
         res.status(500).json({ ok: false, error: err.message });
@@ -1147,11 +1168,24 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
     app.put('/api/admin/email-settings', adminControl.authenticateRequest, adminControl.requirePermission('company_settings', 'edit'), async (req, res) => {
       try {
         const b = req.body || {};
+        const requestedUser = String(b.smtp_user || emailService.COMPANY_GMAIL_ADDRESS).trim().toLowerCase();
+        const requestedFrom = String(b.from_email || emailService.COMPANY_GMAIL_ADDRESS).trim().toLowerCase();
+        if (requestedUser !== emailService.COMPANY_GMAIL_ADDRESS || requestedFrom !== emailService.COMPANY_GMAIL_ADDRESS) {
+          return res.status(400).json({
+            ok: false,
+            error: `All official AgriGuardian emails must be sent exclusively from ${emailService.COMPANY_GMAIL_ADDRESS}. Personal or alternate sender accounts are not permitted.`
+          });
+        }
+
         const prev = await get(`SELECT * FROM email_settings WHERE id = 1`);
         const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
         const passEnc = (b.smtp_pass && String(b.smtp_pass).trim())
           ? adminControl.encryptSecret(String(b.smtp_pass).trim())
           : (prev?.smtp_pass_enc || '');
+
+        const host = String(b.smtp_host || emailService.COMPANY_GMAIL_HOST).trim() || emailService.COMPANY_GMAIL_HOST;
+        const port = parseInt(b.smtp_port, 10) || emailService.COMPANY_GMAIL_PORT;
+        const secure = b.smtp_secure ? 1 : 0;
 
         await run(
           `UPDATE email_settings SET
@@ -1159,14 +1193,14 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
             from_name = ?, from_email = ?, reply_to = ?, updated_by = ?, updated_at = ?
            WHERE id = 1`,
           [
-            String(b.smtp_host || '').trim(),
-            parseInt(b.smtp_port, 10) || 587,
-            b.smtp_secure ? 1 : 0,
-            String(b.smtp_user || '').trim(),
+            host,
+            port,
+            secure,
+            emailService.COMPANY_GMAIL_ADDRESS,
             passEnc,
-            String(b.from_name || 'AgriGuardian Private Limited').trim(),
-            String(b.from_email || b.smtp_user || 'agriguardians@gmail.com').trim(),
-            String(b.reply_to || b.from_email || 'agriguardians@gmail.com').trim(),
+            String(b.from_name || emailService.COMPANY_SENDER_NAME).trim(),
+            emailService.COMPANY_GMAIL_ADDRESS,
+            emailService.COMPANY_GMAIL_ADDRESS,
             req.user.name,
             now
           ]
@@ -1180,13 +1214,13 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
           recordType: 'Email Settings',
           recordId: 'SMTP-CONFIG',
           documentNumber: 'SMTP-CONFIG',
-          newValue: { smtp_host: b.smtp_host, smtp_port: parseInt(b.smtp_port, 10) || 587, smtp_user: b.smtp_user, from_email: b.from_email },
-          details: `Updated SMTP email delivery configuration (${b.smtp_host || 'cleared'})`,
+          newValue: { smtp_host: host, smtp_port: port, smtp_user: emailService.COMPANY_GMAIL_ADDRESS, from_email: emailService.COMPANY_GMAIL_ADDRESS },
+          details: `Updated AgriGuardian Gmail SMTP configuration (${host}:${port} / ${emailService.COMPANY_GMAIL_ADDRESS})`,
           actionResult: 'Success'
         });
 
         const updated = await emailService.getSmtpConfig({ includePassword: false });
-        res.json({ ok: true, settings: updated, message: 'Email SMTP settings saved securely.' });
+        res.json({ ok: true, settings: updated, message: `Gmail SMTP settings for ${emailService.COMPANY_GMAIL_ADDRESS} saved securely.` });
       } catch (err) {
         res.status(500).json({ ok: false, error: err.message });
       }
@@ -1196,18 +1230,22 @@ function createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine
       try {
         const cfg = await emailService.getSmtpConfig({ includePassword: true });
         if (!cfg.configured) {
-          return res.status(400).json({ ok: false, error: 'SMTP Host, Username, and Password must be saved before testing connection.' });
+          return res.status(400).json({
+            ok: false,
+            error: `Gmail App Password for ${emailService.COMPANY_GMAIL_ADDRESS} must be saved before testing SMTP connection.`
+          });
         }
         const transporter = nodemailer.createTransport({
           host: cfg.smtp_host,
           port: cfg.smtp_port,
           secure: cfg.smtp_secure,
+          requireTLS: !cfg.smtp_secure,
           auth: { user: cfg.smtp_user, pass: cfg.smtp_pass }
         });
         await transporter.verify();
-        res.json({ ok: true, message: `SMTP connection verified successfully (${cfg.smtp_host}:${cfg.smtp_port}).` });
+        res.json({ ok: true, message: `Gmail SMTP connection verified successfully for ${cfg.smtp_user} (${cfg.smtp_host}:${cfg.smtp_port}, ${cfg.encryption}).` });
       } catch (err) {
-        res.status(502).json({ ok: false, error: `SMTP verification failed: ${err.message}` });
+        res.status(502).json({ ok: false, error: `Gmail SMTP verification failed: ${err.message}` });
       }
     });
 

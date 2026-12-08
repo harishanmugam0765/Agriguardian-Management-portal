@@ -1498,10 +1498,25 @@ app.post('/api/approvals', adminControl.authenticateRequest, async (req, res) =>
   }
 });
 
-// Email Logs
+// Email Logs (supports optional ?record_type=document&record_id=1 for per-document history)
 app.get('/api/email-logs', adminControl.authenticateRequest, async (req, res) => {
   try {
-    const list = await all(`SELECT * FROM email_logs ORDER BY id DESC`);
+    const canSee = adminControl.hasPermission(req.user.permissions, 'hr_documents', 'send')
+      || adminControl.hasPermission(req.user.permissions, 'quotations_invoices', 'send')
+      || ['Admin', 'Director'].includes(req.user.normalized_role);
+    if (!canSee) {
+      return res.status(403).json({ ok: false, error: 'You do not have permission to view official company email history.' });
+    }
+    const { record_type, record_id } = req.query || {};
+    let list;
+    if (record_type && record_id) {
+      list = await all(
+        `SELECT * FROM email_logs WHERE record_type = ? AND record_id = ? ORDER BY id DESC`,
+        [String(record_type).toLowerCase(), parseInt(record_id, 10)]
+      );
+    } else {
+      list = await all(`SELECT * FROM email_logs ORDER BY id DESC LIMIT 200`);
+    }
     res.json(list);
   } catch (err) {
     res.status(500).json({ error: err.message });

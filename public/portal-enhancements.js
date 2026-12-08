@@ -927,18 +927,68 @@
   }
 
   // =========================================================================
-  // 6. DIRECT EMAIL COMPOSER WITH AUTO-ATTACHED PDF
+  // 6. DIRECT EMAIL COMPOSER WITH AUTO-ATTACHED PDF & PER-DOC EMAIL HISTORY
   // =========================================================================
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+  function showEmailFeedback(msg, isError = false) {
+    const box = document.getElementById('em-feedback-alert');
+    if (!box) return;
+    if (!msg) {
+      box.classList.add('hidden');
+      box.textContent = '';
+      return;
+    }
+    box.textContent = (isError ? '❌ ' : '✅ ') + msg;
+    box.style.background = isError ? '#fef2f2' : '#ecfdf5';
+    box.style.color = isError ? '#991b1b' : '#065f46';
+    box.style.borderColor = isError ? '#fecaca' : '#a7f3d0';
+    box.classList.remove('hidden');
+  }
+
+  async function loadDocumentEmailHistory(type, recordId) {
+    const listBox = document.getElementById('em-doc-history-list');
+    if (!listBox) return;
+    listBox.innerHTML = 'Loading email history...';
+    const logs = await window.API.get(`/api/email-logs?record_type=${encodeURIComponent(type)}&record_id=${encodeURIComponent(recordId)}`);
+    if (!Array.isArray(logs) || logs.length === 0) {
+      listBox.innerHTML = '<span style="color:var(--text-muted);">No previous emails recorded for this document.</span>';
+      return;
+    }
+    listBox.innerHTML = logs.slice(0, 6).map(m => {
+      const ok = String(m.status || '').toLowerCase() === 'sent';
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding:0.4rem 0; border-bottom:1px solid var(--border-color);">
+          <div>
+            <strong>${esc(m.recipient)}</strong>
+            <span class="status-badge ${ok ? 'delivered' : 'rejected'}" style="margin-left:4px;">${esc(m.status)}</span>
+            <small style="color:var(--text-muted); margin-left:6px;">${esc(m.sent_at || '')}</small>
+            ${m.error_message ? `<div style="color:#991b1b; font-size:0.72rem; margin-top:2px;">${esc(m.error_message)}</div>` : ''}
+          </div>
+          ${!ok ? `<button type="button" class="btn btn-gold btn-xs" onclick="window.PortalEnhancements.resendFailedEmail(${m.id}, this)">🔄 Resend</button>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
   async function openEmailComposer(type, recordId) {
+    showEmailFeedback('');
     const res = await window.API.get(`/api/email-template/${encodeURIComponent(type)}/${encodeURIComponent(recordId)}`);
     if (!res || !res.ok) {
-      alert(`Unable to prepare email template: ${res?.error || 'Record not found'}`);
+      alert(`Unable to prepare email template: ${res?.error || 'Record not found or insufficient permissions.'}`);
       return;
     }
 
     document.getElementById('em-type').value = type;
     document.getElementById('em-record-id').value = String(recordId);
-    document.getElementById('em-to').value = res.to || '';
+    const toInput = document.getElementById('em-to');
+    const toHint = document.getElementById('em-to-hint');
+    toInput.value = res.to || '';
+    if (toHint) {
+      toHint.textContent = res.to
+        ? 'Auto-populated from saved records. You may edit this email address before confirming Send.'
+        : 'No saved email address found for this recipient. Please enter the recipient email address manually.';
+    }
     document.getElementById('em-cc').value = '';
     document.getElementById('em-subject').value = res.subject || '';
     document.getElementById('em-body').value = res.body || '';
@@ -947,7 +997,7 @@
     const warnBox = document.getElementById('em-smtp-warning');
     if (warnBox) {
       if (!res.smtp_configured) {
-        warnBox.textContent = '⚠️ SMTP email credentials are not configured yet. Configure SMTP in Admin Control → Company Settings (or set SMTP_HOST, SMTP_USER, SMTP_PASS environment variables) before sending live emails.';
+        warnBox.textContent = '⚠️ Gmail App Password for agriguardians@gmail.com is not configured yet. Configure it in Admin Control → Official AgriGuardian Gmail SMTP Settings (smtp.gmail.com, Port 587, STARTTLS) or set GMAIL_APP_PASSWORD on the server before sending live emails.';
         warnBox.classList.remove('hidden');
       } else {
         warnBox.classList.add('hidden');
@@ -956,6 +1006,27 @@
     }
 
     window.openModal('modal-send-email');
+    if (!res.to && toInput) setTimeout(() => toInput.focus(), 60);
+    loadDocumentEmailHistory(type, recordId);
+  }
+
+  async function resendFailedEmail(logId, btnEl = null) {
+    if (!confirm('Resend this failed email now from agriguardians@gmail.com with a freshly generated PDF attachment?')) return;
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Resending...'; }
+    try {
+      const res = await window.API.post(`/api/email-logs/${logId}/resend`, {});
+      if (res && res.ok) {
+        alert(`✅ Email resent successfully from agriguardians@gmail.com to ${res.recipient}!\nMessage ID: ${res.message_id || 'Confirmed'}`);
+      } else {
+        alert(`❌ Resend Failed:\n${res?.error || 'Gmail SMTP delivery failed.'}`);
+      }
+      if (typeof window.loadEmails === 'function') window.loadEmails();
+      const curType = document.getElementById('em-type')?.value;
+      const curId = document.getElementById('em-record-id')?.value;
+      if (curType && curId) loadDocumentEmailHistory(curType, curId);
+    } finally {
+      if (btnEl) { btnEl.disabled = false; btnEl.textContent = '🔄 Resend'; }
+    }
   }
 
   function emailActivePreviewDoc() {
@@ -968,7 +1039,7 @@
   }
 
   // =========================================================================
-  // 7. ADMIN SMTP SETTINGS & SQLITE DATABASE BACKUP
+  // 7. ADMIN GMAIL SMTP SETTINGS & SQLITE DATABASE BACKUP
   // =========================================================================
   async function loadAdminEmailSettings() {
     const form = document.getElementById('form-admin-email-settings');
@@ -981,20 +1052,20 @@
     const res = await window.API.get('/api/admin/email-settings');
     if (!res || !res.ok) return;
     const s = res.settings || {};
-    document.getElementById('smtp-host').value = s.smtp_host || '';
+    document.getElementById('smtp-host').value = s.smtp_host || 'smtp.gmail.com';
     document.getElementById('smtp-port').value = s.smtp_port || 587;
-    document.getElementById('smtp-user').value = s.smtp_user || '';
+    document.getElementById('smtp-user').value = 'agriguardians@gmail.com';
     document.getElementById('smtp-pass').value = '';
     document.getElementById('smtp-from-name').value = s.from_name || 'AgriGuardian Private Limited';
-    document.getElementById('smtp-from-email').value = s.from_email || '';
-    document.getElementById('smtp-reply-to').value = s.reply_to || '';
+    document.getElementById('smtp-from-email').value = 'agriguardians@gmail.com';
+    document.getElementById('smtp-reply-to').value = 'agriguardians@gmail.com';
     document.getElementById('smtp-secure').checked = Boolean(s.smtp_secure);
 
     const callout = document.getElementById('smtp-status-callout');
     if (callout) {
       callout.innerHTML = s.configured
-        ? `✅ <strong>SMTP Active:</strong> Emails will be delivered via <code>${esc(s.smtp_host)}:${s.smtp_port}</code> (${esc(s.from_email || s.smtp_user)}). Stored password is encrypted at rest.`
-        : `📧 <strong>SMTP Not Yet Configured:</strong> Enter your SMTP host, port, username, and password below (or set <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code> on the server) to enable direct PDF email delivery.`;
+        ? `✅ <strong>AgriGuardian Gmail SMTP Active:</strong> Official documents will be sent from <code>agriguardians@gmail.com</code> via <code>${esc(s.smtp_host)}:${s.smtp_port} (${esc(s.encryption || 'STARTTLS')})</code>. Stored App Password is encrypted with AES-256-GCM.`
+        : `📧 <strong>Gmail App Password Needed:</strong> Official sender is locked to <code>agriguardians@gmail.com</code> (<code>smtp.gmail.com:587 STARTTLS</code>). Paste the 16-character Gmail App Password below (or set <code>GMAIL_APP_PASSWORD</code> in server environment variables) and click <strong>Save Gmail Settings</strong>.`;
     }
   }
 
@@ -1177,66 +1248,90 @@
       }
     });
 
-    // Direct Email Composer Submit
+    // Direct Email Composer Submit (with strict email validation & duplicate-click protection)
+    let isSendingEmail = false;
     document.getElementById('form-send-email')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isSendingEmail) return;
+
+      const to = document.getElementById('em-to').value.trim();
+      const cc = document.getElementById('em-cc').value.trim();
+      const subject = document.getElementById('em-subject').value.trim();
+      const body = document.getElementById('em-body').value.trim();
+      const type = document.getElementById('em-type').value;
+      const recordId = parseInt(document.getElementById('em-record-id').value, 10);
+
+      if (!to || !EMAIL_REGEX.test(to)) {
+        showEmailFeedback('Please enter a valid recipient email address (e.g. name@example.com) before sending.', true);
+        document.getElementById('em-to')?.focus();
+        return;
+      }
+      if (!subject || !body) {
+        showEmailFeedback('Email subject and message body cannot be empty.', true);
+        return;
+      }
+
+      isSendingEmail = true;
+      showEmailFeedback('');
       const btn = document.getElementById('btn-em-submit');
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ Sending...'; }
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Generating PDF & Sending via Gmail...'; }
       try {
         const res = await window.API.post('/api/send-document-email', {
-          type: document.getElementById('em-type').value,
-          record_id: parseInt(document.getElementById('em-record-id').value, 10),
-          to: document.getElementById('em-to').value.trim(),
-          cc: document.getElementById('em-cc').value.trim(),
-          subject: document.getElementById('em-subject').value.trim(),
-          body: document.getElementById('em-body').value
+          type,
+          record_id: recordId,
+          to,
+          cc,
+          subject,
+          body
         });
         if (res && res.ok) {
-          alert(`Email sent successfully to ${document.getElementById('em-to').value.trim()}!\nMessage ID: ${res.message_id || 'Confirmed'}`);
-          window.closeModal('modal-send-email');
+          showEmailFeedback(`Email sent successfully from agriguardians@gmail.com to ${to} with attachment ${res.attachment || 'PDF'}!`, false);
           if (typeof window.loadEmails === 'function') window.loadEmails();
+          loadDocumentEmailHistory(type, recordId);
         } else {
-          alert(`Email Delivery Failed:\n${res?.error || 'SMTP delivery failed. Check Admin Control → Email Settings.'}`);
+          showEmailFeedback(res?.error || 'Gmail SMTP delivery failed. Verify Gmail App Password in Admin Control.', true);
           if (typeof window.loadEmails === 'function') window.loadEmails();
+          loadDocumentEmailHistory(type, recordId);
         }
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '📧 Send Email with PDF'; }
+        isSendingEmail = false;
+        if (btn) { btn.disabled = false; btn.textContent = '📧 Confirm & Send from agriguardians@gmail.com'; }
       }
     });
 
-    // Admin SMTP Settings Save & Test
+    // Admin Gmail SMTP Settings Save & Test
     document.getElementById('form-admin-email-settings')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const res = await window.API.put('/api/admin/email-settings', {
-        smtp_host: document.getElementById('smtp-host').value.trim(),
+        smtp_host: document.getElementById('smtp-host').value.trim() || 'smtp.gmail.com',
         smtp_port: parseInt(document.getElementById('smtp-port').value || '587', 10),
         smtp_secure: document.getElementById('smtp-secure').checked,
-        smtp_user: document.getElementById('smtp-user').value.trim(),
+        smtp_user: 'agriguardians@gmail.com',
         smtp_pass: document.getElementById('smtp-pass').value,
-        from_name: document.getElementById('smtp-from-name').value.trim(),
-        from_email: document.getElementById('smtp-from-email').value.trim(),
-        reply_to: document.getElementById('smtp-reply-to').value.trim()
+        from_name: document.getElementById('smtp-from-name').value.trim() || 'AgriGuardian Private Limited',
+        from_email: 'agriguardians@gmail.com',
+        reply_to: 'agriguardians@gmail.com'
       });
       if (res && res.ok) {
-        alert('Email / SMTP settings saved securely!');
+        alert(res.message || 'AgriGuardian Gmail SMTP settings saved securely!');
         loadAdminEmailSettings();
       } else {
-        alert(`Error saving SMTP settings: ${res?.error || 'Failed'}`);
+        alert(`Error saving Gmail settings: ${res?.error || 'Failed'}`);
       }
     });
 
     document.getElementById('btn-test-smtp')?.addEventListener('click', async () => {
       const btn = document.getElementById('btn-test-smtp');
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ Testing...'; }
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Testing Gmail SMTP...'; }
       try {
         const res = await window.API.post('/api/admin/email-settings/test', {});
         if (res && res.ok) {
-          alert(`✅ SMTP Connection Verified!\n${res.message || 'Server accepted authentication.'}`);
+          alert(`✅ Gmail SMTP Connection Verified!\n${res.message || 'Server accepted authentication for agriguardians@gmail.com.'}`);
         } else {
-          alert(`❌ SMTP Verification Failed:\n${res?.error || 'Check host, port, TLS setting, and credentials.'}`);
+          alert(`❌ Gmail SMTP Verification Failed:\n${res?.error || 'Check Gmail App Password, smtp.gmail.com, Port 587, STARTTLS.'}`);
         }
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '🔌 Test SMTP Connection'; }
+        if (btn) { btn.disabled = false; btn.textContent = '🔌 Test Gmail SMTP Connection'; }
       }
     });
 
@@ -1264,6 +1359,7 @@
     syncViewerToolbar,
     toggleExactPdfPreview,
     openEmailComposer,
+    resendFailedEmail,
     emailActivePreviewDoc,
     loadAdminEmailSettings,
     downloadDbBackup

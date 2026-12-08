@@ -612,20 +612,28 @@ async function loadEmails() {
   const tbody = $('#table-emails');
   if (!tbody) return;
   if (!emails || emails.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No transactional emails dispatched yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No official emails dispatched yet.</td></tr>';
   } else {
     tbody.innerHTML = emails.map(m => {
       const st = String(m.status || 'Unknown');
       const isOk = st.toLowerCase() === 'sent' || st.toLowerCase() === 'delivered';
       const badgeCls = isOk ? 'delivered' : 'rejected';
+      const canResend = !isOk && m.record_type && m.record_id;
       return `
       <tr>
-        <td style="font-family:var(--font-mono); font-size:0.75rem;">${escapeHTML(m.message_id || '-')}</td>
-        <td><b>${escapeHTML(m.recipient)}</b></td>
-        <td>${escapeHTML(m.subject)}${m.error_message ? `<br><small style="color:var(--badge-red-text);">${escapeHTML(m.error_message)}</small>` : ''}</td>
-        <td><code>${escapeHTML(m.doc_ref || '-')}</code></td>
+        <td style="font-family:var(--font-mono); font-size:0.74rem;">${escapeHTML(m.sender_email || 'agriguardians@gmail.com')}</td>
+        <td><b>${escapeHTML(m.recipient)}</b>${m.cc_emails ? `<br><small style="color:var(--text-muted);">CC: ${escapeHTML(m.cc_emails)}</small>` : ''}</td>
+        <td><span class="code-pill">${escapeHTML(m.doc_ref || '-')}</span><br><small style="color:var(--text-muted);">${escapeHTML(m.doc_type || 'Document')}</small></td>
+        <td style="max-width:300px;">
+          <div>${escapeHTML(m.subject)}</div>
+          ${m.attachment_name ? `<small style="color:var(--primary);">📎 ${escapeHTML(m.attachment_name)}</small>` : ''}
+          ${m.error_message ? `<div style="color:var(--badge-red-text); font-size:0.75rem; margin-top:2px;">${escapeHTML(m.error_message)}</div>` : ''}
+        </td>
         <td><span class="status-badge ${badgeCls}">${escapeHTML(st)}</span></td>
-        <td style="font-size:0.75rem;">${escapeHTML(m.sent_at || '')}</td>
+        <td style="font-size:0.75rem; white-space:nowrap;">${escapeHTML(m.sent_at || '')}</td>
+        <td>
+          ${canResend ? `<button class="btn btn-gold btn-xs" onclick="window.PortalEnhancements?.resendFailedEmail(${m.id}, this)">🔄 Resend</button>` : '<span style="color:var(--text-muted); font-size:0.75rem;">—</span>'}
+        </td>
       </tr>`;
     }).join('');
   }
