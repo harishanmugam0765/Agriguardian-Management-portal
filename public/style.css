@@ -751,46 +751,46 @@ table.enterprise-table tbody tr:hover {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  border-bottom: 3px solid #1e3a8a;
-  padding-bottom: 12px;
-  margin-bottom: 14px;
+  border-bottom: 2.5px solid #1e3a8a;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .quote-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .quote-brand img {
-  height: 60px;
+  height: 50px;
 }
 
 .quote-title-block h1 {
   font-family: var(--font-sans);
-  font-size: 26pt;
+  font-size: 22pt;
   font-weight: 800;
   color: #1e3a8a;
   letter-spacing: 0.05em;
   text-align: right;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .quote-inst-address {
-  font-size: 8pt;
+  font-size: 7.5pt;
   color: #4b5563;
   text-align: right;
-  line-height: 1.3;
+  line-height: 1.25;
 }
 
 .quote-program-title {
   background-color: #f3f4f6;
   border: 1px solid #d1d5db;
-  padding: 8px 12px;
-  font-size: 12pt;
+  padding: 6px 10px;
+  font-size: 10.5pt;
   font-weight: 700;
   color: #1f2937;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
@@ -799,12 +799,13 @@ table.enterprise-table tbody tr:hover {
   display: grid;
   grid-template-columns: 1.2fr 1fr;
   border: 1px solid #1e3a8a;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 
 .quote-meta-box {
-  padding: 8px 10px;
-  font-size: 9pt;
+  padding: 6px 8px;
+  font-size: 8.5pt;
+  line-height: 1.35;
 }
 
 .quote-meta-box.border-right {
@@ -812,24 +813,24 @@ table.enterprise-table tbody tr:hover {
 }
 
 .quote-meta-box h4 {
-  font-size: 8.5pt;
+  font-size: 8pt;
   text-transform: uppercase;
   color: #1e3a8a;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
   font-weight: 700;
 }
 
 .quote-kpi-bar {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  border: 2px solid #1e3a8a;
+  border: 1.5px solid #1e3a8a;
   background: #f8fafc;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   text-align: center;
 }
 
 .quote-kpi-col {
-  padding: 8px 6px;
+  padding: 6px 5px;
   border-right: 1px solid #cbd5e1;
 }
 
@@ -838,7 +839,7 @@ table.enterprise-table tbody tr:hover {
 }
 
 .quote-kpi-col span {
-  font-size: 7.5pt;
+  font-size: 7pt;
   font-weight: 700;
   text-transform: uppercase;
   color: #1e3a8a;
@@ -846,7 +847,7 @@ table.enterprise-table tbody tr:hover {
 }
 
 .quote-kpi-col strong {
-  font-size: 15pt;
+  font-size: 13pt;
   font-weight: 800;
   color: #0f172a;
 }
@@ -855,25 +856,27 @@ table.enterprise-table tbody tr:hover {
 table.quote-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 8.5pt;
-  margin-bottom: 14px;
+  font-size: 8pt;
+  margin-bottom: 10px;
   border: 1px solid #1e3a8a;
 }
 
 table.quote-table th {
   background-color: #1e3a8a;
   color: #ffffff;
-  padding: 6px 8px;
+  padding: 4.5px 7px;
   font-weight: 700;
   text-align: left;
   border: 1px solid #1e3a8a;
   text-transform: uppercase;
-  font-size: 7.5pt;
+  font-size: 7pt;
 }
 
 table.quote-table td {
-  padding: 5px 8px;
+  padding: 4px 7px;
   border: 1px solid #cbd5e1;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 table.quote-table tr.total-row {
@@ -885,12 +888,15 @@ table.quote-table tr.total-row {
   display: grid;
   grid-template-columns: 1.1fr 1fr;
   border: 1px solid #1e3a8a;
-  font-size: 8pt;
-  margin-bottom: 20px;
+  font-size: 7.5pt;
+  margin-bottom: 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
 }
 
 .quote-bottom-box {
-  padding: 8px 10px;
+  padding: 6px 8px;
+  line-height: 1.35;
 }
 
 .quote-bottom-box.border-right {
@@ -900,15 +906,18 @@ table.quote-table tr.total-row {
 .quote-signatures {
   display: flex;
   justify-content: space-between;
-  margin-top: 30px;
-  padding-top: 20px;
+  align-items: flex-end;
+  margin-top: 10px;
+  padding-top: 6px;
+  break-inside: avoid;
+  page-break-inside: avoid;
 }
 
 .sig-box {
   width: 45%;
   border-top: 1px dashed #64748b;
-  padding-top: 6px;
-  font-size: 8.5pt;
+  padding-top: 4px;
+  font-size: 8pt;
   text-align: center;
 }
 
@@ -2589,11 +2598,9 @@ dialog.admin-native-dialog::backdrop {
     margin: 0 auto !important;
     width: 210mm !important;
     max-width: 210mm !important;
-    min-height: 297mm !important;
-    padding: 12mm 16mm !important;
+    min-height: auto !important;
+    padding: 8mm 12mm !important;
     box-sizing: border-box !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
     background: #ffffff !important;
     color: #000000 !important;
   }
@@ -2644,6 +2651,148 @@ dialog.admin-native-dialog::backdrop {
     border-color: #d4af37 !important;
     -webkit-print-color-adjust: exact !important;
   }
+}
+
+/* =========================================================================
+   MANAGEMENT PORTAL ENHANCEMENTS (Work Updates, Dynamic Billing, Email, Dashboards)
+   ========================================================================= */
+
+.status-badge.other {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+.status-badge.rejected,
+.status-badge.failed,
+.status-badge.overdue {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.status-badge.draft {
+  background: #f1f5f9;
+  color: #475569;
+}
+.status-badge.submitted,
+.status-badge.review,
+.status-badge.sent {
+  background: #dbeafe;
+  color: #1e40af;
+}
+.status-badge.approved {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.role-dashboard-banner {
+  background: linear-gradient(135deg, rgba(13, 92, 58, 0.08), rgba(212, 175, 55, 0.1));
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--radius-md);
+  padding: 1rem 1.25rem;
+  margin-bottom: 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.role-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.25rem;
+}
+
+.work-update-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .work-update-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.billing-line-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.billing-line-table th,
+.billing-line-table td {
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+.billing-line-table th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  background: var(--bg-surface-subtle);
+}
+.billing-line-table input {
+  width: 100%;
+  padding: 0.38rem 0.5rem;
+  font-size: 0.8rem;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-main);
+}
+.billing-totals-box {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.1rem;
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+.billing-totals-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.billing-totals-row.grand {
+  margin-top: 0.35rem;
+  padding-top: 0.5rem;
+  border-top: 2px solid var(--primary);
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--primary);
+}
+
+.pdf-inline-iframe {
+  width: 100%;
+  height: 74vh;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #525659;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: rgba(13, 92, 58, 0.1);
+  border: 1px solid rgba(13, 92, 58, 0.3);
+  color: var(--primary);
+  border-radius: 999px;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.modal-card.wide-modal {
+  max-width: 1040px;
+}
+
+.modal-overlay {
+  overscroll-behavior: contain;
 }
 
 

@@ -7,6 +7,33 @@
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => document.querySelectorAll(selector);
 
+// Session expiry handler (fixes stale-token 401 loops & empty tables)
+let _handlingSessionExpiry = false;
+function handleSessionExpired(message = 'Your session has expired. Please sign in again.') {
+  if (_handlingSessionExpiry) return;
+  _handlingSessionExpiry = true;
+  localStorage.removeItem('ag_user');
+  localStorage.removeItem('ag_token');
+  State.currentUser = null;
+  State.authToken = null;
+  State.employees = [];
+  State.interns = [];
+  State.customers = [];
+  State.quotations = [];
+  State.invoices = [];
+  State.payments = [];
+  State.documents = [];
+  document.body.classList.add('unauthenticated');
+  $('#portal-login-gate')?.classList.remove('hidden');
+  const errBox = $('#login-error-alert');
+  if (errBox) {
+    errBox.textContent = message;
+    errBox.classList.remove('hidden');
+  }
+  setTimeout(() => { _handlingSessionExpiry = false; }, 1000);
+}
+window.handleSessionExpired = handleSessionExpired;
+
 // API Client
 const API = {
   headers: () => ({
@@ -16,7 +43,16 @@ const API = {
   get: async (url) => {
     try {
       const res = await fetch(url, { headers: API.headers() });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (res.status === 401 && !url.includes('/api/auth/login')) {
+        handleSessionExpired('Your session expired or is invalid. Please sign in again.');
+        return null;
+      }
+      if (!res.ok) {
+        let errJson = null;
+        try { errJson = await res.json(); } catch (_) {}
+        console.warn(`API GET ${url} HTTP ${res.status}`, errJson?.error || '');
+        return null;
+      }
       return await res.json();
     } catch (err) {
       console.error(`API GET ${url} error:`, err);
@@ -30,10 +66,17 @@ const API = {
         headers: API.headers(),
         body: JSON.stringify(data)
       });
-      return await res.json();
+      if (res.status === 401 && !url.includes('/api/auth/login')) {
+        handleSessionExpired('Your session expired. Please sign in again to continue.');
+        return { ok: false, status: 401, error: 'Session expired. Please sign in again.' };
+      }
+      const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok && json.ok === undefined) json.ok = false;
+      json._status = res.status;
+      return json;
     } catch (err) {
       console.error(`API POST ${url} error:`, err);
-      return { error: err.message };
+      return { ok: false, error: err.message };
     }
   },
   put: async (url, data) => {
@@ -43,10 +86,17 @@ const API = {
         headers: API.headers(),
         body: JSON.stringify(data)
       });
-      return await res.json();
+      if (res.status === 401) {
+        handleSessionExpired('Your session expired. Please sign in again to continue.');
+        return { ok: false, status: 401, error: 'Session expired. Please sign in again.' };
+      }
+      const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok && json.ok === undefined) json.ok = false;
+      json._status = res.status;
+      return json;
     } catch (err) {
       console.error(`API PUT ${url} error:`, err);
-      return { error: err.message };
+      return { ok: false, error: err.message };
     }
   },
   delete: async (url) => {
@@ -55,10 +105,17 @@ const API = {
         method: 'DELETE',
         headers: API.headers()
       });
-      return await res.json();
+      if (res.status === 401) {
+        handleSessionExpired('Your session expired. Please sign in again to continue.');
+        return { ok: false, status: 401, error: 'Session expired. Please sign in again.' };
+      }
+      const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok && json.ok === undefined) json.ok = false;
+      json._status = res.status;
+      return json;
     } catch (err) {
       console.error(`API DELETE ${url} error:`, err);
-      return { error: err.message };
+      return { ok: false, error: err.message };
     }
   }
 };
@@ -66,8 +123,8 @@ const API = {
 // Application State
 const State = {
   currentUser: null,
-  currentRole: 'Super Admin',
-  currentUserName: 'Shengian T',
+  currentRole: 'Admin',
+  currentUserName: '',
   authToken: localStorage.getItem('ag_token') || null,
   theme: localStorage.getItem('ag_theme') || 'light',
   employees: [],
@@ -81,7 +138,8 @@ const State = {
   audits: [],
   companySettings: null,
   signatories: [],
-  templates: []
+  templates: [],
+  activePreviewDoc: null // { type: 'document'|'quotation'|'invoice'|'receipt', id, ref, htmlBackup }
 };
 window.API = API;
 window.State = State;
@@ -115,15 +173,16 @@ function navigateTo(sectionId, subTabId = null) {
 
   const titles = {
     dashboard: 'Executive Overview & Operations Center',
+    'work-updates': 'Daily Work Updates, Tasks & Team Operations',
     hr: 'Human Resources & Internship Division',
-    customers: 'School & Farmer Client Management',
+    customers: 'School, Farmer & Corporate Client Management',
     vendors: 'Vendor & Component Supplier Directory',
-    sales: 'Sales Register, Quotations & Payment Ledger',
+    sales: 'Sales Register, Dynamic Billing & Payment Ledger',
     documents: 'Official Document Generation & Archival',
     approvals: 'Document & Quotation Review Workflow',
     emails: 'Transactional PDF Email Delivery Log',
     reports: 'Financial & Operational Analytics',
-    settings: 'Company Profile, Numbering & SOP Manual'
+    settings: 'Admin Control — Company Settings, Email & SOP Manual'
   };
 
   const pageTitle = $('#page-title');
@@ -131,14 +190,21 @@ function navigateTo(sectionId, subTabId = null) {
 
   // Reload relevant section data
   if (sectionId === 'dashboard') loadDashboard();
-  if (sectionId === 'hr') loadHR();
+  if (sectionId === 'work-updates' && window.PortalEnhancements) window.PortalEnhancements.loadWorkUpdates();
+  if (sectionId === 'hr') {
+    loadHR();
+    if (window.PortalEnhancements) window.PortalEnhancements.loadStaffAccounts();
+  }
   if (sectionId === 'customers') loadCustomers();
   if (sectionId === 'vendors') loadVendors();
   if (sectionId === 'sales') loadSales();
   if (sectionId === 'documents') loadDocuments();
   if (sectionId === 'approvals') loadApprovals();
   if (sectionId === 'emails') loadEmails();
-  if (sectionId === 'settings') loadSettings();
+  if (sectionId === 'settings') {
+    loadSettings();
+    if (window.PortalEnhancements) window.PortalEnhancements.loadAdminEmailSettings();
+  }
 
   if (subTabId) {
     const subTabBtn = $(`[data-settingstab="${subTabId.replace('tab-', '')}"]`);
@@ -159,7 +225,14 @@ function closeModal(modalId) {
 
 // Format Currency
 function formatINR(val) {
-  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val || 0);
+  const num = Number(val || 0);
+  const hasDecimals = Math.round(num * 100) % 100 !== 0;
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: 2
+  }).format(num);
 }
 
 // =========================================================================
@@ -167,23 +240,27 @@ function formatINR(val) {
 // =========================================================================
 
 async function loadDashboard() {
+  if (!State.authToken) return;
+  if (window.PortalEnhancements && typeof window.PortalEnhancements.loadRoleDashboard === 'function') {
+    window.PortalEnhancements.loadRoleDashboard();
+  }
   const data = await API.get('/api/dashboard');
   if (!data) return;
 
-  $('#kpi-emp').textContent = data.employees || 0;
-  $('#badge-emp-count').textContent = data.employees || 0;
-  $('#kpi-intern').textContent = data.interns || 0;
-  $('#kpi-schools').textContent = data.schools || 0;
-  $('#kpi-farmers').textContent = data.farmers || 0;
-  $('#kpi-invoiced').textContent = formatINR(data.total_invoiced);
-  $('#kpi-collected').textContent = formatINR(data.total_collected);
-  $('#badge-pending-approvals').textContent = data.pending_quotations || 0;
+  if ($('#kpi-emp')) $('#kpi-emp').textContent = data.employees || 0;
+  if ($('#badge-emp-count')) $('#badge-emp-count').textContent = data.employees || 0;
+  if ($('#kpi-intern')) $('#kpi-intern').textContent = data.interns || 0;
+  if ($('#kpi-schools')) $('#kpi-schools').textContent = data.schools || 0;
+  if ($('#kpi-farmers')) $('#kpi-farmers').textContent = data.farmers || 0;
+  if ($('#kpi-invoiced')) $('#kpi-invoiced').textContent = formatINR(data.total_invoiced);
+  if ($('#kpi-collected')) $('#kpi-collected').textContent = formatINR(data.total_collected);
+  if ($('#badge-pending-approvals')) $('#badge-pending-approvals').textContent = data.pending_quotations || 0;
 
   // Render Dashboard Quotes Table
   const tbodyQuotes = $('#table-dashboard-quotes');
   if (tbodyQuotes) {
     if (!data.recent_quotations || data.recent_quotations.length === 0) {
-      tbodyQuotes.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No quotations generated yet.</td></tr>';
+      tbodyQuotes.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No quotations available for your role or none generated yet.</td></tr>';
     } else {
       tbodyQuotes.innerHTML = data.recent_quotations.map(q => `
         <tr>
@@ -194,6 +271,7 @@ async function loadDashboard() {
           <td>${q.quote_date || '-'}</td>
           <td>
             <button class="btn btn-secondary btn-sm" onclick="previewQuotation(${q.id})">Preview Sheet</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.downloadPdf('quotation', ${q.id}, '${escapeHTML(q.quote_no)}')">PDF</button>
             ${q.status === 'Approved' ? `<button class="btn btn-primary btn-sm" onclick="convertToInvoice(${q.id})">Convert to Invoice</button>` : ''}
           </td>
         </tr>
@@ -215,12 +293,15 @@ async function loadDashboard() {
     `).join('');
   }
 
-  // Proactive background pre-fetch for Directory autofill
-  if (!State.employees || State.employees.length === 0) {
-    API.get('/api/employees').then(emps => { if (emps && Array.isArray(emps)) { State.employees = emps; populateDraftDirectoryDropdown(); } });
-  }
-  if (!State.interns || State.interns.length === 0) {
-    API.get('/api/interns').then(ints => { if (ints && Array.isArray(ints)) { State.interns = ints; populateDraftDirectoryDropdown(); } });
+  // Proactive background pre-fetch for Directory autofill (only if permitted)
+  const role = State.currentUser?.role || '';
+  if (role !== 'Staff' && role !== 'Finance Manager') {
+    if (!State.employees || State.employees.length === 0) {
+      API.get('/api/employees').then(emps => { if (emps && Array.isArray(emps)) { State.employees = emps; populateDraftDirectoryDropdown(); } });
+    }
+    if (!State.interns || State.interns.length === 0) {
+      API.get('/api/interns').then(ints => { if (ints && Array.isArray(ints)) { State.interns = ints; populateDraftDirectoryDropdown(); } });
+    }
   }
 }
 
@@ -297,16 +378,17 @@ function renderCustomersTable(list) {
   tbody.innerHTML = list.map(c => `
     <tr>
       <td><span class="code-pill">${c.customer_code}</span></td>
-      <td><span class="status-badge ${c.category.toLowerCase()}">${c.category}</span></td>
+      <td><span class="status-badge ${(c.category || 'other').toLowerCase()}">${escapeHTML(c.category || 'Other')}</span></td>
       <td><b>${escapeHTML(c.name)}</b></td>
       <td>${escapeHTML(c.contact_person || '-')}</td>
       <td>${escapeHTML(c.district || c.state || '-')}</td>
-      <td style="font-family:var(--font-mono); font-size:0.75rem;">${c.gstin || 'Unregistered'}</td>
-      <td><span class="status-badge active">${c.status}</span></td>
-      <td>
-        <button class="btn btn-secondary btn-sm" onclick="openCreateQuoteForCustomer(${c.id}, '${escapeHTML(c.name)}', '${c.category}')">+ Quotation</button>
-        <button class="btn btn-secondary btn-sm" onclick="openEditCustomer(${c.id})">✏️</button>
-        <button class="btn btn-secondary btn-sm" onclick="deleteCustomer(${c.id}, '${escapeHTML(c.name)}')">🗑️</button>
+      <td style="font-family:var(--font-mono); font-size:0.75rem;">${escapeHTML(c.gstin || 'Unregistered')}</td>
+      <td><span class="status-badge active">${escapeHTML(c.status || 'Active')}</span></td>
+      <td style="display:flex; flex-wrap:wrap; gap:4px;">
+        <button class="btn btn-primary btn-sm" onclick="window.PortalEnhancements?.openBillingEditor('quotation', null, ${c.id})">+ Quote</button>
+        <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openClientBillingHistory(${c.id})">History</button>
+        <button class="btn btn-secondary btn-sm" onclick="openEditCustomer(${c.id})" title="Edit Client">✏️</button>
+        <button class="btn btn-secondary btn-sm" onclick="deleteCustomer(${c.id}, '${escapeHTML(c.name)}')" title="Delete Client">🗑️</button>
       </td>
     </tr>
   `).join('');
@@ -355,46 +437,60 @@ async function loadSales() {
   // Quotations Table
   const tbodyQ = $('#table-quotations');
   if (tbodyQ) {
-    tbodyQ.innerHTML = State.quotations.map(q => `
-      <tr>
-        <td><span class="code-pill">${q.quote_no}</span></td>
-        <td><span class="status-badge ${q.category.toLowerCase()}">${q.category}</span></td>
-        <td><b>${escapeHTML(q.customer_name)}</b></td>
-        <td>${escapeHTML(q.project_title)}</td>
-        <td><b>${formatINR(q.total_amount)}</b></td>
-        <td style="font-size:0.75rem;">${escapeHTML(q.signatory)}</td>
-        <td><span class="status-badge ${badgeClass(q.status)}">${q.status}</span></td>
-        <td>
-          <button class="btn btn-secondary btn-sm" onclick="previewQuotation(${q.id})">Preview</button>
-          ${q.status === 'Approved' ? `<button class="btn btn-primary btn-sm" onclick="convertToInvoice(${q.id})">Convert to Invoice</button>` : ''}
-          ${q.status === 'Pending Approval' ? `<button class="btn btn-gold btn-sm" onclick="approveQuotation(${q.id})">Approve</button>` : ''}
-        </td>
-      </tr>
-    `).join('');
+    if (State.quotations.length === 0) {
+      tbodyQ.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No quotations created yet. Click "+ Create Quotation" to start.</td></tr>';
+    } else {
+      tbodyQ.innerHTML = State.quotations.map(q => `
+        <tr>
+          <td><span class="code-pill">${escapeHTML(q.quote_no)}</span></td>
+          <td><span class="status-badge ${(q.category || 'other').toLowerCase()}">${escapeHTML(q.category || 'Other')}</span></td>
+          <td><b>${escapeHTML(q.customer_name)}</b></td>
+          <td>${escapeHTML(q.project_title)}</td>
+          <td><b>${formatINR(q.total_amount)}</b></td>
+          <td style="font-size:0.75rem;">${escapeHTML(q.signatory)}</td>
+          <td><span class="status-badge ${badgeClass(q.status)}">${escapeHTML(q.status)}</span></td>
+          <td style="display:flex; flex-wrap:wrap; gap:4px;">
+            <button class="btn btn-secondary btn-sm" onclick="previewQuotation(${q.id})">Preview</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openBillingEditor('quotation', ${q.id})">Edit</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.duplicateQuotation(${q.id})" title="Duplicate Quotation">Copy</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.downloadPdf('quotation', ${q.id}, '${escapeHTML(q.quote_no)}')" title="Download A4 PDF">PDF</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openEmailComposer('quotation', ${q.id})" title="Email PDF to Client">Email</button>
+            ${(q.status === 'Approved' || q.status === 'Sent') ? `<button class="btn btn-primary btn-sm" onclick="convertToInvoice(${q.id})">→ Invoice</button>` : ''}
+            ${(q.status === 'Pending Approval' || q.status === 'Review') ? `<button class="btn btn-gold btn-sm" onclick="approveQuotation(${q.id})">Approve</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
   }
 
   // Invoices Table
   const tbodyInv = $('#table-invoices');
   if (tbodyInv) {
     if (State.invoices.length === 0) {
-      tbodyInv.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No invoices generated yet. Convert an approved quotation to an invoice.</td></tr>';
+      tbodyInv.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No invoices generated yet. Convert an approved quotation or click "+ New Invoice".</td></tr>';
     } else {
-      tbodyInv.innerHTML = State.invoices.map(inv => `
+      tbodyInv.innerHTML = State.invoices.map(inv => {
+        const isLocked = Boolean(inv.finalized_at) || ['Sent', 'Paid', 'Partially Paid', 'Overdue'].includes(inv.status);
+        return `
         <tr>
-          <td><span class="code-pill">${inv.invoice_no}</span></td>
-          <td><code>${inv.quotation_ref || '-'}</code></td>
+          <td><span class="code-pill">${escapeHTML(inv.invoice_no)}</span> ${isLocked ? '<span title="Finalized & locked against direct edits" style="font-size:0.7rem;">🔒</span>' : ''}</td>
+          <td><code>${escapeHTML(inv.quotation_ref || '-')}</code></td>
           <td><b>${escapeHTML(inv.customer_name)}</b></td>
-          <td>${inv.invoice_date}</td>
+          <td>${escapeHTML(inv.invoice_date)}</td>
           <td><b>${formatINR(inv.total_amount)}</b></td>
           <td style="color:var(--primary); font-weight:700;">${formatINR(inv.amount_paid)}</td>
           <td style="color:${inv.balance > 0 ? 'var(--accent-gold-dark)' : 'var(--primary)'}; font-weight:700;">${formatINR(inv.balance)}</td>
-          <td><span class="status-badge ${badgeClass(inv.status)}">${inv.status}</span></td>
-          <td>
+          <td><span class="status-badge ${badgeClass(inv.status)}">${escapeHTML(inv.status)}</span></td>
+          <td style="display:flex; flex-wrap:wrap; gap:4px;">
             <button class="btn btn-secondary btn-sm" onclick="previewInvoice(${inv.id})">Preview</button>
-            ${inv.balance > 0 ? `<button class="btn btn-primary btn-sm" onclick="openRecordPayment(${inv.id}, '${inv.invoice_no}', ${inv.balance})">Record Payment</button>` : '<span class="status-badge paid">Settled</span>'}
+            ${!isLocked ? `<button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openBillingEditor('invoice', ${inv.id})">Edit</button>` : ''}
+            ${!isLocked ? `<button class="btn btn-gold btn-sm" onclick="window.PortalEnhancements?.finalizeInvoice(${inv.id}, '${escapeHTML(inv.invoice_no)}')" title="Lock invoice against direct edits">Finalize</button>` : `<button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openCreditNoteModal(${inv.id})" title="Issue Credit Note / Adjustment">Credit Note</button>`}
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.downloadPdf('invoice', ${inv.id}, '${escapeHTML(inv.invoice_no)}')">PDF</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openEmailComposer('invoice', ${inv.id})">Email</button>
+            ${inv.balance > 0 ? `<button class="btn btn-primary btn-sm" onclick="openRecordPayment(${inv.id}, '${escapeHTML(inv.invoice_no)}', ${inv.balance})">Pay</button>` : '<span class="status-badge paid">Settled</span>'}
           </td>
-        </tr>
-      `).join('');
+        </tr>`;
+      }).join('');
     }
   }
 
@@ -406,14 +502,18 @@ async function loadSales() {
     } else {
       tbodyPay.innerHTML = State.payments.map(p => `
         <tr>
-          <td><span class="code-pill">${p.receipt_no}</span></td>
-          <td><code>${p.invoice_no}</code></td>
+          <td><span class="code-pill">${escapeHTML(p.receipt_no)}</span></td>
+          <td><code>${escapeHTML(p.invoice_no)}</code></td>
           <td><b>${escapeHTML(p.customer_name)}</b></td>
-          <td>${p.payment_date}</td>
+          <td>${escapeHTML(p.payment_date)}</td>
           <td><b>${formatINR(p.amount)}</b></td>
-          <td>${p.payment_mode}</td>
-          <td style="font-family:var(--font-mono); font-size:0.75rem;">${p.reference_no}</td>
-          <td><button class="btn btn-secondary btn-sm" onclick="previewReceipt(${p.id})">Preview</button></td>
+          <td>${escapeHTML(p.payment_mode)}</td>
+          <td style="font-family:var(--font-mono); font-size:0.75rem;">${escapeHTML(p.reference_no || '-')}</td>
+          <td style="display:flex; flex-wrap:wrap; gap:4px;">
+            <button class="btn btn-secondary btn-sm" onclick="previewReceipt(${p.id})">Preview</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.downloadPdf('receipt', ${p.id}, '${escapeHTML(p.receipt_no)}')">PDF</button>
+            <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openEmailComposer('receipt', ${p.id})">Email</button>
+          </td>
         </tr>
       `).join('');
     }
@@ -452,14 +552,16 @@ async function loadDocuments() {
   }
   tbody.innerHTML = State.documents.map(d => `
     <tr>
-      <td><span class="code-pill">${d.doc_no}</span></td>
+      <td><span class="code-pill">${escapeHTML(d.doc_no)}</span></td>
       <td><b>${escapeHTML(d.doc_type)}</b></td>
       <td>${escapeHTML(d.recipient_name)}<br><small style="color:var(--text-muted);">${escapeHTML(d.recipient_sub || '')}</small></td>
-      <td>${d.issue_date}</td>
+      <td>${escapeHTML(d.issue_date)}</td>
       <td style="font-size:0.8rem;">${escapeHTML(d.signatory)}</td>
-      <td><span class="status-badge ${badgeClass(d.status)}">${d.status}</span></td>
-      <td>
-        <button class="btn btn-secondary btn-sm" onclick="previewDocRecord(${d.id})">Preview & Print</button>
+      <td><span class="status-badge ${badgeClass(d.status)}">${escapeHTML(d.status)}</span></td>
+      <td style="display:flex; flex-wrap:wrap; gap:4px;">
+        <button class="btn btn-secondary btn-sm" onclick="previewDocRecord(${d.id})">Preview</button>
+        <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.downloadPdf('document', ${d.id}, '${escapeHTML(d.doc_no)}')">PDF</button>
+        <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openEmailComposer('document', ${d.id})">Email</button>
         <button class="btn btn-secondary btn-sm" style="color:var(--badge-red-text);" onclick="deleteDocRecord(${d.id}, '${escapeHTML(d.doc_no)}')" title="Delete Document Record">🗑️</button>
       </td>
     </tr>
@@ -479,8 +581,8 @@ async function deleteDocRecord(docId, docNo) {
 
 async function loadApprovals() {
   const quotes = await API.get('/api/quotations');
-  const pendingQuotes = (quotes || []).filter(q => q.status === 'Pending Approval');
-  $('#badge-pending-approvals').textContent = pendingQuotes.length;
+  const pendingQuotes = (quotes || []).filter(q => q.status === 'Pending Approval' || q.status === 'Review');
+  if ($('#badge-pending-approvals')) $('#badge-pending-approvals').textContent = pendingQuotes.length;
 
   const tbody = $('#table-approvals-pending');
   if (!tbody) return;
@@ -490,12 +592,12 @@ async function loadApprovals() {
   } else {
     tbody.innerHTML = pendingQuotes.map(q => `
       <tr>
-        <td><span class="code-pill">${q.quote_no}</span></td>
-        <td>Quotation (${q.category})</td>
+        <td><span class="code-pill">${escapeHTML(q.quote_no)}</span></td>
+        <td>Quotation (${escapeHTML(q.category)})</td>
         <td><b>${escapeHTML(q.customer_name)}</b></td>
         <td>${escapeHTML(q.prepared_by || 'Operations')}</td>
         <td><b>${formatINR(q.total_amount)}</b></td>
-        <td><span class="status-badge pending">Pending Approval</span></td>
+        <td><span class="status-badge pending">${escapeHTML(q.status)}</span></td>
         <td>
           <button class="btn btn-primary btn-sm" onclick="approveQuotation(${q.id})">Approve</button>
           <button class="btn btn-secondary btn-sm" onclick="rejectQuotation(${q.id})">Reject</button>
@@ -512,16 +614,20 @@ async function loadEmails() {
   if (!emails || emails.length === 0) {
     tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No transactional emails dispatched yet.</td></tr>';
   } else {
-    tbody.innerHTML = emails.map(m => `
+    tbody.innerHTML = emails.map(m => {
+      const st = String(m.status || 'Unknown');
+      const isOk = st.toLowerCase() === 'sent' || st.toLowerCase() === 'delivered';
+      const badgeCls = isOk ? 'delivered' : 'rejected';
+      return `
       <tr>
-        <td style="font-family:var(--font-mono); font-size:0.75rem;">${m.message_id}</td>
+        <td style="font-family:var(--font-mono); font-size:0.75rem;">${escapeHTML(m.message_id || '-')}</td>
         <td><b>${escapeHTML(m.recipient)}</b></td>
-        <td>${escapeHTML(m.subject)}</td>
-        <td><code>${m.doc_ref}</code></td>
-        <td><span class="status-badge delivered">${m.status}</span></td>
-        <td style="font-size:0.75rem;">${m.sent_at}</td>
-      </tr>
-    `).join('');
+        <td>${escapeHTML(m.subject)}${m.error_message ? `<br><small style="color:var(--badge-red-text);">${escapeHTML(m.error_message)}</small>` : ''}</td>
+        <td><code>${escapeHTML(m.doc_ref || '-')}</code></td>
+        <td><span class="status-badge ${badgeCls}">${escapeHTML(st)}</span></td>
+        <td style="font-size:0.75rem;">${escapeHTML(m.sent_at || '')}</td>
+      </tr>`;
+    }).join('');
   }
 }
 
@@ -1613,23 +1719,43 @@ async function deleteVendor(id, name) {
 // AUTHENTICATION & SESSION MANAGEMENT
 // =========================================================================
 
-function initAuth() {
-  const savedUser = localStorage.getItem('ag_user');
+async function initAuth() {
   const savedToken = localStorage.getItem('ag_token');
-
-  if (savedUser && savedToken) {
+  if (savedToken) {
     try {
-      State.currentUser = JSON.parse(savedUser);
-      State.authToken = savedToken;
-      State.currentRole = State.currentUser.role || 'Super Admin';
-      State.currentUserName = State.currentUser.name || 'Shengian T';
+      const res = await fetch('/api/auth/me', {
+        headers: { 'Authorization': `Bearer ${savedToken}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok && data.user) {
+          State.currentUser = data.user;
+          State.authToken = savedToken;
+          State.currentRole = data.user.role || 'Staff';
+          State.currentUserName = data.user.name || '';
+          localStorage.setItem('ag_user', JSON.stringify(data.user));
 
-      applyUserSessionUI(State.currentUser);
-      document.body.classList.remove('unauthenticated');
-      $('#portal-login-gate')?.classList.add('hidden');
-      return true;
+          applyUserSessionUI(State.currentUser);
+          document.body.classList.remove('unauthenticated');
+          $('#portal-login-gate')?.classList.add('hidden');
+          if (window.AdminControl && typeof window.AdminControl.syncPermissionsAndUI === 'function') {
+            await window.AdminControl.syncPermissionsAndUI();
+          }
+          return true;
+        }
+      }
+      // Stored token is expired or rejected — clear immediately and prompt re-login
+      localStorage.removeItem('ag_user');
+      localStorage.removeItem('ag_token');
+      State.currentUser = null;
+      State.authToken = null;
+      const errBox = $('#login-error-alert');
+      if (errBox) {
+        errBox.textContent = 'Your previous session expired. Please sign in again.';
+        errBox.classList.remove('hidden');
+      }
     } catch (e) {
-      console.error('Error parsing stored user session', e);
+      console.error('Session verification error:', e);
     }
   }
 
@@ -1678,12 +1804,10 @@ async function login(username, password) {
       await window.AdminControl.syncPermissionsAndUI();
     }
 
-    // Load fresh data into portal now that user is authenticated
-    loadDashboard();
-
     // Route dynamically based on user role
     if (res.user.role === 'HR Manager') navigateTo('hr');
     else if (res.user.role === 'Finance Manager') navigateTo('sales');
+    else if (res.user.role === 'Staff') navigateTo('dashboard');
     else navigateTo('dashboard');
   } else {
     if (errBox) {
@@ -1884,6 +2008,8 @@ async function previewQuotation(quoteId) {
     rendered_snapshot: q.rendered_snapshot || null
   });
 
+  State.activePreviewDoc = { type: 'quotation', id: q.id, ref: q.quote_no, htmlBackup: container.innerHTML };
+  if (window.PortalEnhancements) window.PortalEnhancements.syncViewerToolbar();
   openModal('modal-doc-viewer');
 }
 
@@ -1903,6 +2029,8 @@ async function previewInvoice(invoiceId) {
   const modalTitle = $('#doc-viewer-modal-title');
   modalTitle.textContent = `Official Invoice — ${inv.invoice_no}`;
   container.innerHTML = window.AdminControl.renderInvoiceSheetHTML(inv);
+  State.activePreviewDoc = { type: 'invoice', id: inv.id, ref: inv.invoice_no, htmlBackup: container.innerHTML };
+  if (window.PortalEnhancements) window.PortalEnhancements.syncViewerToolbar();
   openModal('modal-doc-viewer');
 }
 
@@ -1922,6 +2050,8 @@ async function previewReceipt(paymentId) {
   const modalTitle = $('#doc-viewer-modal-title');
   modalTitle.textContent = `Official Payment Receipt — ${pay.receipt_no}`;
   container.innerHTML = window.AdminControl.renderPaymentReceiptSheetHTML(pay);
+  State.activePreviewDoc = { type: 'receipt', id: pay.id, ref: pay.receipt_no, htmlBackup: container.innerHTML };
+  if (window.PortalEnhancements) window.PortalEnhancements.syncViewerToolbar();
   openModal('modal-doc-viewer');
 }
 
@@ -2000,6 +2130,8 @@ async function previewDocRecord(docId) {
     container.innerHTML = generateGeneralOfficialDocHTML(docParams);
   }
 
+  State.activePreviewDoc = { type: 'document', id: d.id, ref: d.doc_no, htmlBackup: container.innerHTML };
+  if (window.PortalEnhancements) window.PortalEnhancements.syncViewerToolbar();
   openModal('modal-doc-viewer');
 }
 
@@ -2273,44 +2405,18 @@ function printCurrentDocument() {
   window.print();
 }
 
-// Download raw standalone HTML document
-function downloadCurrentDocumentHTML() {
-  const container = $('#doc-preview-container');
-  if (!container || !container.innerHTML.trim()) {
-    alert('No document currently loaded to download.');
+// Download official A4 PDF document (replaces legacy broken offline HTML export)
+async function downloadCurrentDocumentHTML() {
+  if (State.activePreviewDoc && State.activePreviewDoc.id && window.PortalEnhancements) {
+    await window.PortalEnhancements.downloadPdf(
+      State.activePreviewDoc.type,
+      State.activePreviewDoc.id,
+      State.activePreviewDoc.ref
+    );
     return;
   }
-  const title = ($('#doc-viewer-modal-title')?.textContent || 'AgriGuardian_Document')
-    .replace(/[^a-zA-Z0-9_\-]/g, '_');
-  const htmlContent = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>${escapeHTML(title)}</title>
-  <link rel="stylesheet" href="style.css">
-  <style>
-    body { background: #525659; display: flex; justify-content: center; padding: 20px; margin: 0; font-family: 'Inter', -apple-system, sans-serif; }
-    .a4-document-sheet, .a4-landscape-sheet { background: #ffffff; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
-    @media print {
-      body { background: #fff; padding: 0; }
-      .a4-document-sheet, .a4-landscape-sheet { box-shadow: none; border: none; }
-    }
-  </style>
-</head>
-<body>
-  ${container.innerHTML}
-</body>
-</html>`;
-
-  const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${title}.html`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  alert('Please save/issue the document first to download an official A4 PDF, or click "Print Sheet" and choose "Save as PDF".');
+  printCurrentDocument();
 }
 
 // Ensure correct print page size on Ctrl+P
@@ -2432,7 +2538,11 @@ document.addEventListener('DOMContentLoaded', () => {
       tab.classList.add('active');
       $('#hr-view-employees').style.display = tab.dataset.hrtab === 'employees' ? 'block' : 'none';
       $('#hr-view-interns').style.display = tab.dataset.hrtab === 'interns' ? 'block' : 'none';
+      if ($('#hr-view-staff-accounts')) $('#hr-view-staff-accounts').style.display = tab.dataset.hrtab === 'staff-accounts' ? 'block' : 'none';
       $('#hr-view-departments').style.display = tab.dataset.hrtab === 'departments' ? 'block' : 'none';
+      if (tab.dataset.hrtab === 'staff-accounts' && window.PortalEnhancements) {
+        window.PortalEnhancements.loadStaffAccounts();
+      }
     });
   });
 
@@ -3061,9 +3171,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Initialize Authentication & Load Initial Dashboard only if authenticated
-  const authenticated = initAuth();
-  if (authenticated) {
-    loadDashboard();
+  // Initialize PortalEnhancements event bindings
+  if (window.PortalEnhancements && typeof window.PortalEnhancements.init === 'function') {
+    window.PortalEnhancements.init();
   }
+
+  // Initialize Authentication & Load Initial Dashboard only if token is verified live
+  initAuth().then((authenticated) => {
+    if (authenticated) {
+      const role = State.currentUser?.role || '';
+      if (role === 'HR Manager') navigateTo('hr');
+      else if (role === 'Finance Manager') navigateTo('sales');
+      else navigateTo('dashboard');
+    }
+  });
 });

@@ -62,12 +62,17 @@ const all = (sql, params = []) => new Promise((resolve, reject) => {
   });
 });
 
-// Initialize Configurable Numbering Engine & Admin Control Module
+// Initialize Configurable Numbering Engine, Admin Control, PDF Generator, Email Service & Portal Enhancements
 const { createNumberingEngine } = require('./server/numberingEngine');
 const { createAdminControl } = require('./server/adminControl');
+const pdfGenerator = require('./server/pdfGenerator');
+const { createEmailService } = require('./server/emailService');
+const { createPortalEnhancements } = require('./server/portalEnhancements');
 
 const numberingEngine = createNumberingEngine({ run, get, all });
 const adminControl = createAdminControl({ app, run, get, all, JWT_SECRET, numberingEngine });
+const emailService = createEmailService({ run, get, all, adminControl, pdfGenerator });
+const portalEnhancements = createPortalEnhancements({ app, run, get, all, DB_PATH, numberingEngine, adminControl, pdfGenerator, emailService });
 
 // Audit Logger (delegates to structured append-only audit logger)
 async function logAudit(userName, action, entity, entityRef, details, extra = {}) {
@@ -90,12 +95,26 @@ async function logAudit(userName, action, entity, entityRef, details, extra = {}
 // Legacy Atomic Sequence Number Generator (used only for auxiliary codes like CUS/VEN/DOC)
 async function getNextNumber(prefix, year) {
   const key = `${prefix}-${year}`;
+  const tableMap = {
+    CUS: { table: 'customers', col: 'customer_code' },
+    VEN: { table: 'vendors', col: 'vendor_code' },
+    DOC: { table: 'documents', col: 'doc_no' }
+  };
+  let maxExisting = 0;
+  const meta = tableMap[prefix];
+  if (meta) {
+    const existingRows = await all(`SELECT ${meta.col} AS code FROM ${meta.table} WHERE ${meta.col} LIKE ?`, [`%-${year}-%`]);
+    for (const r of existingRows) {
+      const m = String(r.code || '').match(/(\d+)$/);
+      if (m) maxExisting = Math.max(maxExisting, parseInt(m[1], 10));
+    }
+  }
   const row = await get(`SELECT current_seq FROM sequence_counters WHERE seq_key = ?`, [key]);
-  let nextSeq = 1;
+  let nextSeq = Math.max(1, maxExisting + 1);
   if (!row) {
-    await run(`INSERT INTO sequence_counters (seq_key, year, current_seq) VALUES (?, ?, 1)`, [key, year]);
+    await run(`INSERT INTO sequence_counters (seq_key, year, current_seq) VALUES (?, ?, ?)`, [key, year, nextSeq]);
   } else {
-    nextSeq = row.current_seq + 1;
+    nextSeq = Math.max(row.current_seq + 1, maxExisting + 1);
     await run(`UPDATE sequence_counters SET current_seq = ? WHERE seq_key = ?`, [nextSeq, key]);
   }
   return nextSeq;
@@ -567,6 +586,8 @@ async function initDatabase() {
 
   // Initialize Admin Control tables, migrations, default roles, templates, SOPs, signatories, and numbering rules
   await adminControl.initAdminSchema();
+  // Initialize Staff accounts, Daily Work Updates, Tasks, Announcements, Billing extensions, Credit Notes, and Email Service
+  await portalEnhancements.initEnhancementsSchema();
 }
 
 // =========================================================================
@@ -581,13 +602,17 @@ app.post('/api/auth/login', async (req, res) => {
     const cleanPass = String(password || '').trim();
 
     const user = await get(
-      `SELECT id, username, password, name, role, title, department, email FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?`,
+      `SELECT id, username, password, name, role, title, department, email, employee_id, status FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?`,
       [cleanUser, cleanUser]
     );
 
     if (!user) {
       await logAudit(cleanUser || 'Anonymous', 'LOGIN_FAILED', 'Authentication', '-', `Failed login for non-existent user: ${cleanUser}`, { actionResult: 'Failed' });
       return res.status(401).json({ ok: false, error: 'Invalid username or official email address.' });
+    }
+
+    if (user.status && user.status !== 'Active') {
+      return res.status(403).json({ ok: false, error: 'This account is currently inactive. Contact HR or Admin.' });
     }
 
     // Verify password dynamically against database (supports bcrypt hash or direct stored password)
@@ -605,11 +630,11 @@ app.post('/api/auth/login', async (req, res) => {
 
     const permissions = await adminControl.getRolePermissions(user.role);
 
-    // Issue signed JWT token
+    // Issue signed JWT token (7-day session)
     const token = jwt.sign(
       { id: user.id, username: user.username, role: user.role, name: user.name },
       JWT_SECRET,
-      { expiresIn: '12h' }
+      { expiresIn: '7d' }
     );
 
     await logAudit(user.name, 'USER_LOGIN', 'Authentication', `USER-${user.id}`, `${user.name} signed in dynamically as ${user.role}`, { userId: user.id, userRole: user.role });
@@ -626,6 +651,7 @@ app.post('/api/auth/login', async (req, res) => {
         title: user.title,
         department: user.department,
         email: user.email,
+        employee_id: user.employee_id || null,
         permissions
       }
     });
@@ -649,15 +675,15 @@ app.get('/api/auth/me', adminControl.authenticateRequest, async (req, res) => {
 // Auth: Users List
 app.get('/api/auth/users', adminControl.authenticateRequest, async (req, res) => {
   try {
-    const users = await all(`SELECT id, username, name, role, title, department, email FROM users ORDER BY id ASC`);
+    const users = await all(`SELECT id, username, name, role, title, department, email, employee_id, status FROM users ORDER BY id ASC`);
     res.json(users);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Global Search
-app.get('/api/search', async (req, res) => {
+// Global Search (Role-Scoped & Authenticated)
+app.get('/api/search', adminControl.authenticateRequest, async (req, res) => {
   try {
     const q = String(req.query.q || '').trim().toLowerCase();
     if (!q) {
@@ -665,35 +691,38 @@ app.get('/api/search', async (req, res) => {
     }
 
     const likeQ = `%${q}%`;
-    const employees = await all(
+    const canViewAllHR = adminControl.hasPermission(req.user.permissions, 'employee_management', 'view') && req.user.permissions.employee_management?.scope !== 'own';
+    const canViewFinance = adminControl.hasPermission(req.user.permissions, 'quotations_invoices', 'view');
+
+    const employees = canViewAllHR ? await all(
       `SELECT id, name, employee_code, designation, department, status FROM employees
        WHERE LOWER(name) LIKE ? OR LOWER(employee_code) LIKE ? OR LOWER(department) LIKE ? OR LOWER(designation) LIKE ?`,
       [likeQ, likeQ, likeQ, likeQ]
-    );
+    ) : [];
 
-    const interns = await all(
+    const interns = canViewAllHR ? await all(
       `SELECT id, name, intern_code, college, designation, status FROM interns
        WHERE LOWER(name) LIKE ? OR LOWER(intern_code) LIKE ? OR LOWER(college) LIKE ? OR LOWER(designation) LIKE ?`,
       [likeQ, likeQ, likeQ, likeQ]
-    );
+    ) : [];
 
-    const customers = await all(
+    const customers = canViewFinance ? await all(
       `SELECT id, name, customer_code, category, contact_person, district FROM customers
        WHERE LOWER(name) LIKE ? OR LOWER(customer_code) LIKE ? OR LOWER(category) LIKE ? OR LOWER(contact_person) LIKE ?`,
       [likeQ, likeQ, likeQ, likeQ]
-    );
+    ) : [];
 
-    const quotations = await all(
+    const quotations = canViewFinance ? await all(
       `SELECT id, quote_no, customer_name, project_title, total_amount, status FROM quotations
        WHERE LOWER(quote_no) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(project_title) LIKE ?`,
       [likeQ, likeQ, likeQ]
-    );
+    ) : [];
 
-    const invoices = await all(
+    const invoices = canViewFinance ? await all(
       `SELECT id, invoice_no, customer_name, total_amount, balance, status FROM invoices
        WHERE LOWER(invoice_no) LIKE ? OR LOWER(customer_name) LIKE ?`,
       [likeQ, likeQ]
-    );
+    ) : [];
 
     res.json({ employees, interns, customers, quotations, invoices });
   } catch (err) {
@@ -701,20 +730,27 @@ app.get('/api/search', async (req, res) => {
   }
 });
 
-// Dashboard Statistics
-app.get('/api/dashboard', async (req, res) => {
+// Dashboard Statistics (Authenticated & Role-Scoped)
+app.get('/api/dashboard', adminControl.authenticateRequest, async (req, res) => {
   try {
-    const empCount = (await get(`SELECT COUNT(*) as c FROM employees`)).c;
-    const intCount = (await get(`SELECT COUNT(*) as c FROM interns`)).c;
-    const schCount = (await get(`SELECT COUNT(*) as c FROM customers WHERE category = 'School'`)).c;
-    const farCount = (await get(`SELECT COUNT(*) as c FROM customers WHERE category = 'Farmer'`)).c;
-    const pendingQuotes = (await get(`SELECT COUNT(*) as c FROM quotations WHERE status = 'Pending Approval'`)).c;
-    const issuedQuotes = (await get(`SELECT COUNT(*) as c FROM quotations WHERE status = 'Approved'`)).c;
+    const canViewHR = adminControl.hasPermission(req.user.permissions, 'employee_management', 'view') && req.user.permissions.employee_management?.scope !== 'own';
+    const canViewFinance = adminControl.hasPermission(req.user.permissions, 'quotations_invoices', 'view');
 
-    const totals = await get(`SELECT SUM(total_amount) as total_inv, SUM(amount_paid) as total_col, SUM(balance) as total_bal FROM invoices`);
-    const recentQuotes = await all(`SELECT id, quote_no, customer_name, total_amount, status, quote_date FROM quotations ORDER BY id DESC LIMIT 5`);
-    const recentInvoices = await all(`SELECT id, invoice_no, customer_name, total_amount, balance, status FROM invoices ORDER BY id DESC LIMIT 5`);
-    const recentAudits = await all(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 6`);
+    const empCount = canViewHR ? (await get(`SELECT COUNT(*) as c FROM employees`)).c : 0;
+    const intCount = canViewHR ? (await get(`SELECT COUNT(*) as c FROM interns`)).c : 0;
+    const schCount = canViewFinance ? (await get(`SELECT COUNT(*) as c FROM customers WHERE category = 'School'`)).c : 0;
+    const farCount = canViewFinance ? (await get(`SELECT COUNT(*) as c FROM customers WHERE category = 'Farmer'`)).c : 0;
+    const pendingQuotes = canViewFinance ? (await get(`SELECT COUNT(*) as c FROM quotations WHERE status IN ('Pending Approval','Review')`)).c : 0;
+    const issuedQuotes = canViewFinance ? (await get(`SELECT COUNT(*) as c FROM quotations WHERE status = 'Approved'`)).c : 0;
+
+    const totals = canViewFinance
+      ? await get(`SELECT SUM(total_amount) as total_inv, SUM(amount_paid) as total_col, SUM(balance) as total_bal FROM invoices`)
+      : { total_inv: 0, total_col: 0, total_bal: 0 };
+    const recentQuotes = canViewFinance ? await all(`SELECT id, quote_no, customer_name, total_amount, status, quote_date FROM quotations ORDER BY id DESC LIMIT 5`) : [];
+    const recentInvoices = canViewFinance ? await all(`SELECT id, invoice_no, customer_name, total_amount, balance, status FROM invoices ORDER BY id DESC LIMIT 5`) : [];
+    const recentAudits = req.user.normalized_role === 'Staff'
+      ? await all(`SELECT * FROM audit_logs WHERE user_id = ? OR LOWER(user_name) = LOWER(?) ORDER BY id DESC LIMIT 6`, [req.user.id, req.user.name])
+      : await all(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 6`);
 
     res.json({
       employees: empCount,
@@ -884,7 +920,7 @@ app.delete('/api/interns/:id', adminControl.authenticateRequest, adminControl.re
 });
 
 // Customers CRUD
-app.get('/api/customers', async (req, res) => {
+app.get('/api/customers', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'view'), async (req, res) => {
   try {
     const list = await all(`SELECT * FROM customers ORDER BY id ASC`);
     res.json(list);
@@ -893,50 +929,82 @@ app.get('/api/customers', async (req, res) => {
   }
 });
 
-app.post('/api/customers', async (req, res) => {
+app.post('/api/customers', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'create'), async (req, res) => {
   try {
+    const { category, name, contact_person, email, phone, address, village, district, state, gstin, notes } = req.body || {};
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return res.status(400).json({ error: 'Client name is required.' });
+
+    const allowedCategories = ['School', 'Farmer', 'Other'];
+    const cleanCategory = allowedCategories.includes(category) ? category : 'Other';
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPhone = String(phone || '').trim();
+
+    if (cleanEmail) {
+      const dupEmail = await get(`SELECT id, customer_code, name FROM customers WHERE LOWER(TRIM(email)) = ?`, [cleanEmail]);
+      if (dupEmail) return res.status(409).json({ error: `Duplicate client: email already registered to ${dupEmail.name} (${dupEmail.customer_code}).` });
+    }
+    if (cleanPhone && cleanPhone.length >= 8) {
+      const dupPhone = await get(`SELECT id, customer_code, name FROM customers WHERE TRIM(phone) = ?`, [cleanPhone]);
+      if (dupPhone) return res.status(409).json({ error: `Duplicate client: phone already registered to ${dupPhone.name} (${dupPhone.customer_code}).` });
+    }
+
     const year = new Date().getFullYear();
     const seq = await getNextNumber('CUS', year);
     const code = `AG-CUS-${year}-${String(seq).padStart(4, '0')}`;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    const { category, name, contact_person, email, phone, address, village, district, state, gstin, notes, author } = req.body;
-    await run(
+    const ins = await run(
       `INSERT INTO customers (customer_code, category, name, contact_person, email, phone, address, village, district, state, gstin, notes, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)`,
-      [code, category || 'School', name, contact_person || '', email || '', phone || '', address || '', village || '', district || '', state || 'Tamil Nadu', gstin || '', notes || '', now]
+      [code, cleanCategory, cleanName, contact_person || '', cleanEmail, cleanPhone, address || '', village || '', district || '', state || 'Tamil Nadu', gstin || '', notes || '', now]
     );
 
-    await logAudit(author || 'Sales Admin', 'REGISTER_CUSTOMER', 'Customer', code, `Registered ${category} ${name}`);
-    res.status(201).json({ ok: true, customer_code: code });
+    await logAudit(req.user.name, 'REGISTER_CUSTOMER', 'Customer', code, `Registered ${cleanCategory} ${cleanName}`, {
+      req, recordId: `CUS-${ins.lastID}`, documentNumber: code, newValue: { name: cleanName, category: cleanCategory, email: cleanEmail }
+    });
+    res.status(201).json({ ok: true, id: ins.lastID, customer_code: code });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.put('/api/customers/:id', async (req, res) => {
+app.put('/api/customers/:id', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'edit'), async (req, res) => {
   try {
     const cid = parseInt(req.params.id, 10);
-    const { name, category, contact_person, email, phone, address, district, state, gstin, notes, status, author } = req.body;
+    const prev = await get(`SELECT * FROM customers WHERE id = ?`, [cid]);
+    if (!prev) return res.status(404).json({ error: 'Client not found' });
+
+    const { name, category, contact_person, email, phone, address, village, district, state, gstin, notes, status } = req.body || {};
+    const allowedCategories = ['School', 'Farmer', 'Other'];
+    const cleanCategory = allowedCategories.includes(category) ? category : (prev.category || 'School');
 
     await run(
-      `UPDATE customers SET name=?, category=?, contact_person=?, email=?, phone=?, address=?, district=?, state=?, gstin=?, notes=?, status=?
+      `UPDATE customers SET name=?, category=?, contact_person=?, email=?, phone=?, address=?, village=?, district=?, state=?, gstin=?, notes=?, status=?
        WHERE id=?`,
-      [name, category || 'School', contact_person || '', email || '', phone || '', address || '', district || '', state || 'Tamil Nadu', gstin || '', notes || '', status || 'Active', cid]
+      [name || prev.name, cleanCategory, contact_person ?? prev.contact_person ?? '', email ?? prev.email ?? '', phone ?? prev.phone ?? '', address ?? prev.address ?? '', village ?? prev.village ?? '', district ?? prev.district ?? '', state || prev.state || 'Tamil Nadu', gstin ?? prev.gstin ?? '', notes ?? prev.notes ?? '', status || prev.status || 'Active', cid]
     );
 
-    await logAudit(author || 'Sales Admin', 'UPDATE_CUSTOMER', 'Customer', `CUS-${cid}`, `Updated client ${name}`);
+    await logAudit(req.user.name, 'UPDATE_CUSTOMER', 'Customer', prev.customer_code, `Updated client ${name || prev.name}`, {
+      req, recordId: `CUS-${cid}`, documentNumber: prev.customer_code,
+      previousValue: { name: prev.name, category: prev.category, email: prev.email },
+      newValue: { name: name || prev.name, category: cleanCategory, email: email ?? prev.email }
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/customers/:id', async (req, res) => {
+app.delete('/api/customers/:id', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'delete'), async (req, res) => {
   try {
     const cid = parseInt(req.params.id, 10);
+    const prev = await get(`SELECT * FROM customers WHERE id = ?`, [cid]);
+    if (!prev) return res.status(404).json({ error: 'Client not found' });
     await run(`DELETE FROM customers WHERE id=?`, [cid]);
-    await logAudit('Super Admin', 'DELETE_CUSTOMER', 'Customer', `CUS-${cid}`, `Removed client ID ${cid}`);
+    await logAudit(req.user.name, 'DELETE_CUSTOMER', 'Customer', prev.customer_code, `Removed client ${prev.name}`, {
+      req, recordId: `CUS-${cid}`, documentNumber: prev.customer_code, previousValue: prev
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -944,7 +1012,7 @@ app.delete('/api/customers/:id', async (req, res) => {
 });
 
 // Vendors CRUD
-app.get('/api/vendors', async (req, res) => {
+app.get('/api/vendors', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'view'), async (req, res) => {
   try {
     const list = await all(`SELECT * FROM vendors ORDER BY id ASC`);
     res.json(list);
@@ -953,50 +1021,61 @@ app.get('/api/vendors', async (req, res) => {
   }
 });
 
-app.post('/api/vendors', async (req, res) => {
+app.post('/api/vendors', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'create'), async (req, res) => {
   try {
     const year = new Date().getFullYear();
     const seq = await getNextNumber('VEN', year);
     const code = `AG-VEN-${year}-${String(seq).padStart(4, '0')}`;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    const { name, contact_person, email, phone, category, address, gstin, author } = req.body;
-    await run(
+    const { name, contact_person, email, phone, category, address, gstin } = req.body || {};
+    if (!String(name || '').trim()) return res.status(400).json({ error: 'Vendor name is required.' });
+    const ins = await run(
       `INSERT INTO vendors (vendor_code, name, contact_person, email, phone, category, address, gstin, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)`,
-      [code, name, contact_person || '', email || '', phone || '', category || 'IoT & Electronics', address || '', gstin || '', now]
+      [code, String(name).trim(), contact_person || '', email || '', phone || '', category || 'IoT & Electronics', address || '', gstin || '', now]
     );
 
-    await logAudit(author || 'Operations Admin', 'REGISTER_VENDOR', 'Vendor', code, `Registered vendor ${name}`);
-    res.status(201).json({ ok: true, vendor_code: code });
+    await logAudit(req.user.name, 'REGISTER_VENDOR', 'Vendor', code, `Registered vendor ${name}`, {
+      req, recordId: `VEN-${ins.lastID}`, documentNumber: code, newValue: { name, category }
+    });
+    res.status(201).json({ ok: true, id: ins.lastID, vendor_code: code });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.put('/api/vendors/:id', async (req, res) => {
+app.put('/api/vendors/:id', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'edit'), async (req, res) => {
   try {
     const vid = parseInt(req.params.id, 10);
-    const { name, category, contact_person, email, phone, address, gstin, status, author } = req.body;
+    const prev = await get(`SELECT * FROM vendors WHERE id = ?`, [vid]);
+    if (!prev) return res.status(404).json({ error: 'Vendor not found' });
+    const { name, category, contact_person, email, phone, address, gstin, status } = req.body || {};
 
     await run(
       `UPDATE vendors SET name=?, category=?, contact_person=?, email=?, phone=?, address=?, gstin=?, status=?
        WHERE id=?`,
-      [name, category || 'IoT & Electronics', contact_person || '', email || '', phone || '', address || '', gstin || '', status || 'Active', vid]
+      [name || prev.name, category || prev.category || 'IoT & Electronics', contact_person ?? prev.contact_person ?? '', email ?? prev.email ?? '', phone ?? prev.phone ?? '', address ?? prev.address ?? '', gstin ?? prev.gstin ?? '', status || prev.status || 'Active', vid]
     );
 
-    await logAudit(author || 'Operations Admin', 'UPDATE_VENDOR', 'Vendor', `VEN-${vid}`, `Updated vendor ${name}`);
+    await logAudit(req.user.name, 'UPDATE_VENDOR', 'Vendor', prev.vendor_code, `Updated vendor ${name || prev.name}`, {
+      req, recordId: `VEN-${vid}`, documentNumber: prev.vendor_code
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/vendors/:id', async (req, res) => {
+app.delete('/api/vendors/:id', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'delete'), async (req, res) => {
   try {
     const vid = parseInt(req.params.id, 10);
+    const prev = await get(`SELECT * FROM vendors WHERE id = ?`, [vid]);
+    if (!prev) return res.status(404).json({ error: 'Vendor not found' });
     await run(`DELETE FROM vendors WHERE id=?`, [vid]);
-    await logAudit('Operations Admin', 'DELETE_VENDOR', 'Vendor', `VEN-${vid}`, `Removed vendor ID ${vid}`);
+    await logAudit(req.user.name, 'DELETE_VENDOR', 'Vendor', prev.vendor_code, `Removed vendor ${prev.name}`, {
+      req, recordId: `VEN-${vid}`, documentNumber: prev.vendor_code, previousValue: prev
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1004,7 +1083,7 @@ app.delete('/api/vendors/:id', async (req, res) => {
 });
 
 // Products & Catalog
-app.get('/api/products', async (req, res) => {
+app.get('/api/products', adminControl.authenticateRequest, async (req, res) => {
   try {
     const list = await all(`SELECT * FROM products ORDER BY id ASC`);
     res.json(list);
@@ -1041,19 +1120,37 @@ app.post('/api/quotations', adminControl.authenticateRequest, adminControl.requi
   try {
     const targetYear = req.body.year ? parseInt(req.body.year, 10) : new Date().getFullYear();
     const {
-      category, customer_id, customer_name, contact_details, billing_address,
-      target_cohort, project_title, line_items, milestones, subtotal, total_amount,
-      signatory, signatory_id
+      category, customer_id, customer_name, client_code, client_email, client_phone,
+      contact_details, billing_address, target_cohort, project_title, quote_date, valid_until,
+      line_items, milestones, subtotal, total_amount, discount_type, discount_value,
+      additional_charges, commercial_terms, notes, status, signatory, signatory_id
     } = req.body;
 
-    const cleanCat = category === 'Farmer' ? 'Farmer' : 'School';
+    const cleanCat = ['School', 'Farmer', 'Other'].includes(category) ? category : 'School';
     const ruleKey = cleanCat === 'School' ? 'school_quotation' : 'farmer_quotation';
     const templateKey = cleanCat === 'School' ? 'school_quotation' : 'farmer_quotation';
 
     const generated = await numberingEngine.generateNextNumber(ruleKey, { year: targetYear });
     const quoteNo = generated.number;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
-    const validUntil = new Date(Date.now() + 30 * 86400000).toISOString().substring(0, 10);
+    const finalQuoteDate = quote_date || now.substring(0, 10);
+    const finalValidUntil = valid_until || new Date(Date.now() + 30 * 86400000).toISOString().substring(0, 10);
+
+    // Exact decimal billing calculation when line_items are supplied
+    const hasItems = Array.isArray(line_items) && line_items.length > 0;
+    const calc = hasItems
+      ? portalEnhancements.calculateBillingTotals(line_items, { discount_type, discount_value, additional_charges })
+      : {
+          line_items: [],
+          subtotal: Number(subtotal || total_amount || 0),
+          discount_type: discount_type || 'flat',
+          discount_value: Number(discount_value || 0),
+          discount: Number(discount_value || 0),
+          taxable_amount: Number(subtotal || total_amount || 0),
+          tax_amount: 0,
+          additional_charges: Number(additional_charges || 0),
+          total_amount: Number(total_amount || subtotal || 0)
+        };
 
     // Freeze live company details, banking info, active template, and signatory into immutable snapshot
     const snapshot = await adminControl.buildDocumentSnapshot({
@@ -1065,32 +1162,35 @@ app.post('/api/quotations', adminControl.authenticateRequest, adminControl.requi
     const bankSummary = snapshot.banking
       ? `Bank Name: ${snapshot.banking.bank_name} | A/c Holder: ${snapshot.banking.bank_account_holder} | A/c no: ${snapshot.banking.bank_acc} | IFSC: ${snapshot.banking.bank_ifsc} | Branch: ${snapshot.banking.bank_branch}`
       : '';
-    const termsText = snapshot.template?.terms_and_conditions || '1. Fee covers all students with all materials.\n2. Bi-weekly progress reports shared.';
+    const termsText = commercial_terms || snapshot.template?.terms_and_conditions || '1. Fee covers all listed items/students with full materials.\n2. Payments due per agreed milestones.';
+    const initialStatus = ['Draft', 'Review', 'Pending Approval'].includes(status) ? status : 'Pending Approval';
 
     const ins = await run(
       `INSERT INTO quotations (
-        quote_no, category, customer_id, customer_name, contact_details, billing_address,
-        target_cohort, project_title, quote_date, valid_until, line_items_json, milestones_json,
-        subtotal, discount, tax_amount, total_amount, commercial_terms, bank_details,
-        prepared_by, signatory, status, rendered_snapshot_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?, ?)`,
+        quote_no, category, customer_id, customer_name, client_code, client_email, client_phone,
+        contact_details, billing_address, target_cohort, project_title, quote_date, valid_until,
+        line_items_json, milestones_json, subtotal, discount_type, discount_value, discount,
+        taxable_amount, tax_amount, additional_charges, total_amount, commercial_terms, notes,
+        bank_details, prepared_by, signatory, status, rendered_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        quoteNo, cleanCat, customer_id || 1, customer_name,
-        contact_details || '', billing_address || '', target_cohort || '', project_title,
-        now.substring(0, 10), validUntil,
-        JSON.stringify(line_items || []), JSON.stringify(milestones || []),
-        subtotal || total_amount, 0, 0, total_amount,
-        termsText, bankSummary,
+        quoteNo, cleanCat, customer_id || 1, customer_name, client_code || '',
+        client_email || '', client_phone || '', contact_details || '', billing_address || '',
+        target_cohort || '', project_title || 'Commercial Proposal', finalQuoteDate, finalValidUntil,
+        JSON.stringify(calc.line_items), JSON.stringify(milestones || []),
+        calc.subtotal, calc.discount_type, calc.discount_value, calc.discount,
+        calc.taxable_amount, calc.tax_amount, calc.additional_charges, calc.total_amount,
+        termsText, notes || '', bankSummary,
         req.user.name, snapshot.signatory?.full_name || signatory || 'SAIVIGNESH R V',
-        JSON.stringify(snapshot), now
+        initialStatus, JSON.stringify(snapshot), now
       ]
     );
 
-    await logAudit(req.user.name, 'CREATE_QUOTATION', 'Quotation', quoteNo, `Created ${cleanCat} quote for ₹${total_amount}`, {
+    await logAudit(req.user.name, 'CREATE_QUOTATION', 'Quotation', quoteNo, `Created ${cleanCat} quote for Rs. ${calc.total_amount}`, {
       req, recordId: `QTN-${ins.lastID}`, documentNumber: quoteNo,
-      newValue: { quote_no: quoteNo, category: cleanCat, customer_name, total_amount, template_version: snapshot.template_version }
+      newValue: { quote_no: quoteNo, category: cleanCat, customer_name, total_amount: calc.total_amount, status: initialStatus, template_version: snapshot.template_version }
     });
-    res.status(201).json({ ok: true, id: ins.lastID, quote_no: quoteNo, rendered_snapshot: snapshot });
+    res.status(201).json({ ok: true, id: ins.lastID, quote_no: quoteNo, totals: calc, rendered_snapshot: snapshot });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1118,15 +1218,20 @@ app.post('/api/quotations/:id/convert-to-invoice', adminControl.authenticateRequ
     const ins = await run(
       `INSERT INTO invoices (
         invoice_no, quotation_id, quotation_ref, customer_id, customer_name, customer_category,
-        billing_address, invoice_date, due_date, line_items_json, subtotal, discount, tax_amount,
-        total_amount, amount_paid, balance, status, payment_terms, rendered_snapshot_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Unpaid', ?, ?, ?)`,
+        client_code, client_email, client_phone, billing_address, invoice_date, due_date,
+        line_items_json, subtotal, discount_type, discount_value, discount, taxable_amount,
+        tax_amount, additional_charges, total_amount, amount_paid, balance, status,
+        payment_terms, notes, rendered_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Unpaid', ?, ?, ?, ?)`,
       [
         invoiceNo, quote.id, quote.quote_no, quote.customer_id, quote.customer_name, quote.category,
+        quote.client_code || '', quote.client_email || '', quote.client_phone || '',
         quote.billing_address, now.substring(0, 10), dueDate, quote.line_items_json,
-        quote.subtotal, quote.discount, quote.tax_amount, quote.total_amount,
-        quote.total_amount, snapshot.template?.terms_and_conditions || 'Payment due within 15 days of invoice date',
-        JSON.stringify(snapshot), now
+        quote.subtotal, quote.discount_type || 'flat', quote.discount_value || 0, quote.discount || 0,
+        quote.taxable_amount || quote.subtotal, quote.tax_amount || 0, quote.additional_charges || 0,
+        quote.total_amount, quote.total_amount,
+        quote.commercial_terms || snapshot.template?.terms_and_conditions || 'Payment due within 15 days of invoice date',
+        quote.notes || '', JSON.stringify(snapshot), now
       ]
     );
 
@@ -1405,27 +1510,36 @@ app.get('/api/email-logs', adminControl.authenticateRequest, async (req, res) =>
 
 app.post('/api/send-email', adminControl.authenticateRequest, async (req, res) => {
   try {
-    const { recipient, subject, doc_ref, doc_type } = req.body;
-    const msgId = `msg_${Date.now()}_${String(doc_ref || 'doc').replace(/[^a-zA-Z0-9]/g, '')}`;
-    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-    await run(
-      `INSERT INTO email_logs (recipient, subject, doc_ref, doc_type, status, message_id, sent_at)
-       VALUES (?, ?, ?, ?, 'Delivered', ?, ?)`,
-      [recipient, subject, doc_ref || '-', doc_type || 'Official Document', msgId, now]
-    );
-
-    await logAudit(req.user.name, 'DISPATCH_EMAIL', 'Email', doc_ref || msgId, `Delivered ${doc_type || 'Document'} to ${recipient}`, {
-      req, recordId: msgId, documentNumber: doc_ref || msgId, newValue: { recipient, subject, doc_ref, doc_type }
+    const { type, record_id, recipient, cc, subject, body, doc_ref, doc_type } = req.body || {};
+    if (!type || !record_id) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Document type and record_id are required to dispatch a real email with PDF attachment via /api/send-document-email.'
+      });
+    }
+    const result = await emailService.sendDocumentEmail({
+      type,
+      recordId: record_id,
+      to: recipient,
+      cc,
+      subject,
+      body,
+      req
     });
-    res.json({ ok: true, status: 'Delivered', message_id: msgId });
+    if (!result.ok) {
+      return res.status(result.statusCode || 502).json(result);
+    }
+    res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 
 // Register all Admin Control API routes (Settings, Banking Reveal, Signatories, Templates, SOPs, Numbering Rules, Roles & Permissions, Append-Only Audit Trail)
 adminControl.registerAdminRoutes();
+
+// Register Management Portal Enhancement routes (Staff Accounts, Daily Work Updates, Tasks, Announcements, Dynamic Billing, Real PDF, Direct SMTP Email, Role Dashboards, DB Backup)
+portalEnhancements.registerEnhancementRoutes();
 
 // Single Page Application Fallback
 app.get('*', (req, res) => {
@@ -1447,4 +1561,4 @@ const readyPromise = initDatabase().then(() => {
   console.error('Failed to initialize database:', err);
 });
 
-module.exports = { app, readyPromise, db, numberingEngine, adminControl };
+module.exports = { app, readyPromise, db, numberingEngine, adminControl, pdfGenerator, emailService, portalEnhancements };

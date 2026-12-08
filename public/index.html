@@ -79,6 +79,11 @@
         <span>Dashboard</span>
       </button>
 
+      <button class="nav-item" data-nav="work-updates">
+        <span class="nav-num">01B</span>
+        <span>Daily Work Updates</span>
+      </button>
+
       <button class="nav-item" data-nav="hr">
         <span class="nav-num">02</span>
         <span>HR Management</span>
@@ -188,17 +193,19 @@
       <!-- SECTION 1: DASHBOARD                      -->
       <!-- ========================================== -->
       <section class="portal-section active" id="sec-dashboard">
-        <div class="manual-banner">
+        <div id="role-dashboard-container"></div>
+
+        <div class="manual-banner" id="exec-dashboard-banner">
           <div class="manual-banner-content">
             <h3><span class="sop-badge">SOP-01</span> Master Enterprise Command Console</h3>
-            <p>Single source of truth for AgriGuardian operations. Real-time statistics synced with PostgreSQL / SQLite state engine. Enter information once, generate documents automatically.</p>
+            <p>Single source of truth for AgriGuardian operations. Real-time statistics synced with SQLite state engine. Enter information once, generate documents automatically.</p>
           </div>
           <div>
             <button class="btn btn-secondary btn-sm" onclick="navigateTo('settings', 'tab-sop')">View Operations SOP Manual</button>
           </div>
         </div>
 
-        <div class="stats-grid">
+        <div class="stats-grid" id="exec-stats-grid">
           <div class="stat-card">
             <div class="stat-label">Active Employees <span class="nav-badge gold">AG-EMP</span></div>
             <div class="stat-value" id="kpi-emp">15</div>
@@ -291,13 +298,171 @@
       </section>
 
       <!-- ========================================== -->
+      <!-- SECTION 1B: STAFF DAILY WORK UPDATES       -->
+      <!-- ========================================== -->
+      <section class="portal-section" id="sec-work-updates">
+        <div class="manual-banner">
+          <div class="manual-banner-content">
+            <h3><span class="sop-badge">OPS-LOG</span> Staff Daily Work Updates, Tasks &amp; Announcements</h3>
+            <p>Submit structured daily progress reports, track assigned tasks, view company announcements, and review team compliance.</p>
+          </div>
+          <div id="work-updates-header-actions" style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-work-updates">↻ Refresh</button>
+          </div>
+        </div>
+
+        <div id="work-update-status-banner" class="admin-status-banner hidden" role="status" aria-live="polite">
+          <span id="work-update-status-text"></span>
+        </div>
+
+        <div class="work-update-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3 id="wu-form-title">Submit Daily Work Update</h3>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-wu-reset">New Entry</button>
+            </div>
+            <form id="form-work-update" style="padding:1.25rem;">
+              <input type="hidden" id="wu-edit-id" value="">
+              <div class="form-grid">
+                <div class="form-group">
+                  <label class="form-label" for="wu-date">Work Date *</label>
+                  <input type="date" class="form-input" id="wu-date" required>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="wu-project">Project / Client Name</label>
+                  <input type="text" class="form-input" id="wu-project" placeholder="e.g. School STEM Lab / Smart Irrigation IoT">
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="wu-hours">Hours Worked *</label>
+                  <input type="number" step="0.25" min="0" max="24" class="form-input" id="wu-hours" value="8" required>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="wu-status">Work Progress Status *</label>
+                  <select class="form-select" id="wu-status">
+                    <option value="In Progress">In Progress</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Blocked">Blocked</option>
+                    <option value="Pending">Pending</option>
+                  </select>
+                </div>
+                <div class="form-group full-width">
+                  <label class="form-label" for="wu-completed">Tasks Completed Today *</label>
+                  <textarea class="form-textarea" id="wu-completed" rows="3" placeholder="List concrete tasks completed today..." required></textarea>
+                </div>
+                <div class="form-group full-width">
+                  <label class="form-label" for="wu-in-progress">Tasks Currently In Progress</label>
+                  <textarea class="form-textarea" id="wu-in-progress" rows="2" placeholder="Tasks ongoing or handed off..."></textarea>
+                </div>
+                <div class="form-group full-width">
+                  <label class="form-label" for="wu-blockers">Blockers / Issues / Help Needed</label>
+                  <textarea class="form-textarea" id="wu-blockers" rows="2" placeholder="Dependencies, technical blockers, or approvals needed..."></textarea>
+                </div>
+                <div class="form-group full-width">
+                  <label class="form-label" for="wu-plan-tomorrow">Plan for Tomorrow</label>
+                  <textarea class="form-textarea" id="wu-plan-tomorrow" rows="2" placeholder="Key deliverables planned for next working day..."></textarea>
+                </div>
+                <div class="form-group full-width">
+                  <label class="form-label" for="wu-attachments">Attachment Reference / Link (Optional)</label>
+                  <input type="text" class="form-input" id="wu-attachments" placeholder="e.g. Report filename, commit hash, or Drive link">
+                </div>
+                <div class="form-group full-width">
+                  <label class="form-label" for="wu-notes">Additional Notes</label>
+                  <input type="text" class="form-input" id="wu-notes" placeholder="Any extra operational remarks">
+                </div>
+              </div>
+              <div style="display:flex; gap:0.6rem; justify-content:flex-end; margin-top:1rem; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary" id="btn-wu-save-draft">💾 Save as Draft</button>
+                <button type="submit" class="btn btn-primary" id="btn-wu-submit">✅ Submit Daily Update</button>
+              </div>
+            </form>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:1.25rem;">
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Assigned Tasks</h3>
+                <button type="button" class="btn btn-primary btn-xs hidden" id="btn-open-assign-task">+ Assign Task</button>
+              </div>
+              <div id="wu-tasks-list" style="padding:1rem; display:flex; flex-direction:column; gap:0.65rem;">
+                <p style="color:var(--text-muted); font-size:0.85rem;">Loading assigned tasks...</p>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3>Company Announcements</h3>
+                <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-open-post-announcement">+ Post Notice</button>
+              </div>
+              <div id="wu-announcements-list" style="padding:1rem; display:flex; flex-direction:column; gap:0.65rem;">
+                <p style="color:var(--text-muted); font-size:0.85rem;">Loading announcements...</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel hidden" id="wu-compliance-panel" style="margin-top:1.25rem;">
+          <div class="panel-header">
+            <h3>Today's Submission Compliance &amp; Team Filters</h3>
+            <span class="status-badge pending" id="wu-missing-count-badge">Checking...</span>
+          </div>
+          <div style="padding:1rem 1.25rem;">
+            <div id="wu-missing-staff-list" style="margin-bottom:0.85rem; font-size:0.83rem; color:var(--text-muted);"></div>
+            <div class="filter-bar" style="padding:0; border:none; gap:0.5rem; flex-wrap:wrap;">
+              <input type="text" class="search-input" id="wu-filter-employee" placeholder="Filter by staff name or project...">
+              <select class="filter-select" id="wu-filter-dept">
+                <option value="">All Departments</option>
+                <option value="Company Operations">Company Operations</option>
+                <option value="Technical">Technical</option>
+                <option value="Management">Management</option>
+                <option value="Financial">Financial</option>
+                <option value="Technology">Technology</option>
+              </select>
+              <input type="date" class="form-input" id="wu-filter-date" title="Filter by work date" style="max-width:170px;">
+              <select class="filter-select" id="wu-filter-approval">
+                <option value="">All Workflow States</option>
+                <option value="Draft">Draft</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Approved">Approved</option>
+                <option value="Reviewed">Reviewed</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-wu-apply-filters">Apply Filters</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-wu-clear-filters">Reset</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:1.25rem;">
+          <div class="panel-header">
+            <h3 id="wu-history-title">Daily Work Updates History</h3>
+          </div>
+          <div class="table-responsive" tabindex="0" role="region" aria-label="Daily Work Updates History">
+            <table class="enterprise-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Employee &amp; Dept</th>
+                  <th>Project / Client</th>
+                  <th>Tasks Completed &amp; Blockers</th>
+                  <th>Hours</th>
+                  <th>Progress</th>
+                  <th>Workflow</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="table-work-updates"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================== -->
       <!-- SECTION 2: HR MANAGEMENT                  -->
       <!-- ========================================== -->
       <section class="portal-section" id="sec-hr">
         <div class="manual-banner">
           <div class="manual-banner-content">
             <h3><span class="sop-badge">SOP-02</span> Human Resources & Internship Division</h3>
-            <p>Permanent Employee IDs (<code>AG-EMP-YYYY-NNNN</code>) and Intern IDs (<code>AG-INT-YYYY-NNNN</code>). Direct generation of offer letters, experience certificates, and relieving letters.</p>
+            <p>Permanent Employee IDs (<code>AG-EMP-YYYY-NNNN</code>) and Intern IDs (<code>AG-INT-YYYY-NNNN</code>). Direct generation of offer letters, experience certificates, and staff login accounts.</p>
           </div>
           <div style="display:flex; gap:0.5rem;">
             <button class="btn btn-primary btn-sm" id="btn-add-employee">+ Onboard Employee</button>
@@ -309,6 +474,7 @@
           <div class="sub-tabs">
             <button class="sub-tab-btn active" data-hrtab="employees">Company Employees (15)</button>
             <button class="sub-tab-btn" data-hrtab="interns">Internship Directory (1)</button>
+            <button class="sub-tab-btn" data-hrtab="staff-accounts">Staff Login Accounts</button>
             <button class="sub-tab-btn" data-hrtab="departments">Departments</button>
           </div>
 
@@ -372,6 +538,33 @@
             </div>
           </div>
 
+          <!-- STAFF LOGIN ACCOUNTS SUBTAB -->
+          <div id="hr-view-staff-accounts" style="display: none; padding: 1.25rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
+              <div>
+                <h4 style="margin:0; color:var(--primary);">Individual Staff Portal Accounts</h4>
+                <small style="color:var(--text-muted);">Create and view staff login accounts linked to employees. HR Managers can create Staff accounts; Admins manage privileged roles in Admin Control.</small>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-hr-create-staff-account">+ Create Staff Login</button>
+            </div>
+            <div class="table-responsive">
+              <table class="enterprise-table">
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Full Name</th>
+                    <th>Employee ID</th>
+                    <th>Role</th>
+                    <th>Department</th>
+                    <th>Email</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="table-hr-staff-accounts"></tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- DEPARTMENTS SUBTAB -->
           <div id="hr-view-departments" style="display: none; padding: 1.5rem;">
             <div class="stats-grid">
@@ -411,8 +604,8 @@
       <section class="portal-section" id="sec-customers">
         <div class="manual-banner">
           <div class="manual-banner-content">
-            <h3><span class="sop-badge">SOP-03</span> School & Farmer Client Management</h3>
-            <p>Single client database with dedicated workflows. Schools receive skill development proposals (<code>QTN-YYYY-SCHNN</code>) while Farmers receive IoT & robotics proposals (<code>AG-QUO-YYYY-NNNN</code>).</p>
+            <h3><span class="sop-badge">SOP-03</span> School, Farmer &amp; Organization Client Management</h3>
+            <p>Single client database supporting Schools (<code>QTN-YYYY-SCHNN</code>), Farmers, and Other organizations (<code>AG-QUO-YYYY-NNNN</code>), with complete billing history per client.</p>
           </div>
           <div>
             <button class="btn btn-primary btn-sm" id="btn-add-customer">+ Register New Client</button>
@@ -424,6 +617,7 @@
             <button class="sub-tab-btn active" data-custab="all">All Clients</button>
             <button class="sub-tab-btn" data-custab="School">School Clients</button>
             <button class="sub-tab-btn" data-custab="Farmer">Farmer Clients</button>
+            <button class="sub-tab-btn" data-custab="Other">Other Organizations</button>
           </div>
 
           <div class="filter-bar">
@@ -498,11 +692,12 @@
       <section class="portal-section" id="sec-sales">
         <div class="manual-banner">
           <div class="manual-banner-content">
-            <h3><span class="sop-badge">SOP-05</span> Quotations, Invoices & Payment Ledger</h3>
-            <p>Strict numbering compliance: School Quotations follow <code>QTN-YYYY-SCHNN</code>; Farmer Quotations follow <code>AG-QUO-YYYY-NNNN</code>; Invoices follow <code>AG-INV-YYYY-NNNN</code>. Convert accepted quotes to invoices in one click.</p>
+            <h3><span class="sop-badge">SOP-05</span> Dynamic Quotations, Invoices &amp; Payment Ledger</h3>
+            <p>Strict numbering compliance: School Quotations follow <code>QTN-YYYY-SCHNN</code>; Farmer &amp; Other Quotations follow <code>AG-QUO-YYYY-NNNN</code>; Invoices follow <code>AG-INV-YYYY-NNNN</code>. Supports dynamic line items, taxes, discounts, finalization locks, and credit notes.</p>
           </div>
-          <div style="display:flex; gap:0.5rem;">
-            <button class="btn btn-primary btn-sm" id="btn-create-quote">+ Create Quotation</button>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm" id="btn-dynamic-new-quote" onclick="window.PortalEnhancements?.openBillingEditor('quotation')">+ New Quotation</button>
+            <button class="btn btn-gold btn-sm" id="btn-dynamic-new-invoice" onclick="window.PortalEnhancements?.openBillingEditor('invoice')">+ New Invoice</button>
             <button class="btn btn-secondary btn-sm" id="btn-open-payment-modal">+ Record Payment</button>
           </div>
         </div>
@@ -916,6 +1111,71 @@
                 <button type="submit" class="btn btn-primary" id="btn-save-company-settings">💾 Save Company &amp; Banking Settings</button>
               </div>
             </form>
+
+            <hr style="margin:1.75rem 0; border:none; border-top:1px solid var(--border-color);">
+
+            <!-- EMAIL / SMTP CONFIGURATION (ADMIN ONLY) -->
+            <form id="form-admin-email-settings" class="admin-settings-form">
+              <fieldset class="admin-fieldset">
+                <legend>Direct Email &amp; SMTP Delivery Configuration</legend>
+                <div class="admin-info-callout" id="smtp-status-callout" style="margin-bottom:1rem;">
+                  📧 Configure your official SMTP credentials (Gmail App Password, Zoho Mail, Workspace, or Custom SMTP) to send official PDF documents directly from this portal. Passwords are encrypted at rest with AES-256-GCM and never returned to the browser.
+                </div>
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-host">SMTP Host *</label>
+                    <input type="text" class="form-input" id="smtp-host" placeholder="e.g. smtp.gmail.com">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-port">SMTP Port *</label>
+                    <input type="number" class="form-input" id="smtp-port" value="587" placeholder="587 or 465">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-user">SMTP Username / Email *</label>
+                    <input type="email" class="form-input" id="smtp-user" placeholder="e.g. agriguardians@gmail.com">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-pass">SMTP Password / App Password</label>
+                    <input type="password" class="form-input" id="smtp-pass" autocomplete="new-password" placeholder="Leave blank to keep stored encrypted password">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-from-name">Sender Display Name</label>
+                    <input type="text" class="form-input" id="smtp-from-name" placeholder="AgriGuardian Private Limited">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-from-email">From Email Address</label>
+                    <input type="email" class="form-input" id="smtp-from-email" placeholder="agriguardians@gmail.com">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="smtp-reply-to">Reply-To Address</label>
+                    <input type="email" class="form-input" id="smtp-reply-to" placeholder="agriguardians@gmail.com">
+                  </div>
+                  <div class="form-group" style="justify-content:center;">
+                    <label style="display:flex; align-items:center; gap:0.5rem; font-weight:600; cursor:pointer; margin-top:1.1rem;">
+                      <input type="checkbox" id="smtp-secure" style="width:18px; height:18px; accent-color:var(--primary);">
+                      Use Implicit TLS / SSL (Port 465)
+                    </label>
+                  </div>
+                </div>
+              </fieldset>
+              <div class="admin-form-actions">
+                <button type="button" class="btn btn-secondary" id="btn-test-smtp">🔌 Test SMTP Connection</button>
+                <button type="submit" class="btn btn-primary" id="btn-save-smtp">💾 Save Email Settings</button>
+              </div>
+            </form>
+
+            <hr style="margin:1.75rem 0; border:none; border-top:1px solid var(--border-color);">
+
+            <!-- DATABASE BACKUP UTILITY -->
+            <fieldset class="admin-fieldset">
+              <legend>Database Backup &amp; Business Continuity</legend>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+                <p style="margin:0; font-size:0.85rem; color:var(--text-muted); max-width:650px;">
+                  Download a complete point-in-time SQLite backup of all employees, interns, daily work updates, clients, quotations, invoices, documents, settings, and audit logs. Backup downloads are audit-logged.
+                </p>
+                <button type="button" class="btn btn-gold" id="btn-download-db-backup">🗄️ Download SQLite Database Backup</button>
+              </div>
+            </fieldset>
           </div>
 
           <!-- ======================================================= -->
@@ -1240,13 +1500,15 @@
       <div class="modal-header">
         <h3 id="doc-viewer-modal-title">Official Document Preview</h3>
         <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-          <button class="btn btn-gold btn-sm" id="btn-print-doc" onclick="printCurrentDocument()">🖨️ Print / Save as PDF</button>
-          <button class="btn btn-secondary btn-sm" id="btn-download-doc" onclick="downloadCurrentDocumentHTML()">📥 Download Letter</button>
+          <button class="btn btn-primary btn-sm" id="btn-download-doc" onclick="downloadCurrentDocumentHTML()">📥 Download PDF</button>
+          <button class="btn btn-secondary btn-sm" id="btn-toggle-exact-pdf" onclick="window.PortalEnhancements?.toggleExactPdfPreview()">👁️ Exact PDF View</button>
+          <button class="btn btn-gold btn-sm" id="btn-email-current-doc" onclick="window.PortalEnhancements?.emailActivePreviewDoc()">📧 Send Email</button>
+          <button class="btn btn-secondary btn-sm" id="btn-print-doc" onclick="printCurrentDocument()">🖨️ Print Sheet</button>
           <button class="btn btn-secondary btn-sm" onclick="closeModal('modal-doc-viewer')">Close</button>
         </div>
       </div>
       <div class="doc-preview-modal-body" id="doc-preview-container">
-        <!-- Rendered sheet will be injected here -->
+        <!-- Rendered sheet or exact PDF iframe will be injected here -->
       </div>
     </div>
   </div>
@@ -1576,6 +1838,7 @@
               <select class="form-select" id="cust-category" required>
                 <option value="School">School Client</option>
                 <option value="Farmer">Farmer Client</option>
+                <option value="Other">Other Organization / Corporate</option>
               </select>
             </div>
             <div class="form-group">
@@ -1739,6 +2002,7 @@
               <select class="form-select" id="edit-cust-category" required>
                 <option value="School">School Client</option>
                 <option value="Farmer">Farmer Client</option>
+                <option value="Other">Other Organization / Corporate</option>
               </select>
             </div>
             <div class="form-group">
@@ -2315,6 +2579,366 @@
     </div>
   </div>
 
+  <!-- MODAL: DYNAMIC BILLING EDITOR (QUOTATIONS & INVOICES) -->
+  <div class="modal-overlay" id="modal-billing-editor">
+    <div class="modal-card wide-modal">
+      <div class="modal-header">
+        <h3 id="billing-editor-title">Create Quotation</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-billing-editor')">✕</button>
+      </div>
+      <form id="form-billing-editor">
+        <input type="hidden" id="be-mode" value="quotation">
+        <input type="hidden" id="be-edit-id" value="">
+        <div class="modal-body" style="max-height:76vh; overflow-y:auto;">
+          <div class="form-grid" style="margin-bottom:1rem;">
+            <div class="form-group">
+              <label class="form-label" for="be-customer-select">Select Registered Client (Auto-fills below)</label>
+              <select class="form-select" id="be-customer-select">
+                <option value="">-- Custom / Manual Client Entry --</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-client-type">Client Type *</label>
+              <select class="form-select" id="be-client-type" required>
+                <option value="School">School</option>
+                <option value="Farmer">Farmer</option>
+                <option value="Other">Other Organization</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-client-name">Client / Organization Name *</label>
+              <input type="text" class="form-input" id="be-client-name" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-client-contact">Contact Person</label>
+              <input type="text" class="form-input" id="be-client-contact">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-client-email">Client Email</label>
+              <input type="email" class="form-input" id="be-client-email">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-client-phone">Client Phone</label>
+              <input type="text" class="form-input" id="be-client-phone">
+            </div>
+            <div class="form-group full-width">
+              <label class="form-label" for="be-client-address">Billing Address</label>
+              <input type="text" class="form-input" id="be-client-address">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-project-title">Project / Program / Billing Title *</label>
+              <input type="text" class="form-input" id="be-project-title" placeholder="e.g. 3-Month STEM & Robotics Program" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-issue-date">Document Date *</label>
+              <input type="date" class="form-input" id="be-issue-date" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-valid-due-date" id="be-valid-due-label">Valid Until / Due Date *</label>
+              <input type="date" class="form-input" id="be-valid-due-date" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="be-status">Workflow Status</label>
+              <select class="form-select" id="be-status">
+                <option value="Draft">Draft</option>
+                <option value="Review">Review</option>
+                <option value="Pending Approval">Pending Approval</option>
+                <option value="Approved">Approved</option>
+                <option value="Sent">Sent</option>
+                <option value="Unpaid">Unpaid</option>
+                <option value="Partially Paid">Partially Paid</option>
+                <option value="Paid">Paid</option>
+                <option value="Overdue">Overdue</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- DYNAMIC LINE ITEMS -->
+          <div style="border:1px solid var(--border-color); border-radius:var(--radius-md); padding:0.9rem; margin-bottom:1rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem; flex-wrap:wrap; gap:0.5rem;">
+              <strong style="color:var(--primary); font-size:0.9rem;">Editable Line Items (Add, Edit, Reorder, or Remove)</strong>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-be-add-row">+ Add Line Item</button>
+            </div>
+            <div class="table-responsive">
+              <table class="billing-line-table">
+                <thead>
+                  <tr>
+                    <th style="width:4%;">#</th>
+                    <th style="width:30%;">Description / Service *</th>
+                    <th style="width:10%;">Unit</th>
+                    <th style="width:10%;">Qty</th>
+                    <th style="width:13%;">Rate (₹)</th>
+                    <th style="width:9%;">Disc %</th>
+                    <th style="width:9%;">Tax %</th>
+                    <th style="width:15%;">Line Total</th>
+                    <th style="width:10%;">Order / Del</th>
+                  </tr>
+                </thead>
+                <tbody id="be-line-items-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- DISCOUNTS, CHARGES, TOTALS & TERMS -->
+          <div class="form-grid">
+            <div style="display:flex; flex-direction:column; gap:0.7rem;">
+              <div class="form-grid" style="grid-template-columns:1fr 1fr;">
+                <div class="form-group">
+                  <label class="form-label" for="be-discount-amount">Additional Discount (₹)</label>
+                  <input type="number" step="0.01" min="0" class="form-input" id="be-discount-amount" value="0">
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="be-additional-charges">Additional Charges (₹)</label>
+                  <input type="number" step="0.01" min="0" class="form-input" id="be-additional-charges" value="0">
+                </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="be-terms">Commercial Terms &amp; Conditions</label>
+                <textarea class="form-textarea" id="be-terms" rows="2" placeholder="Payment schedule, delivery milestones, validity terms..."></textarea>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="be-notes">Notes / Remarks</label>
+                <textarea class="form-textarea" id="be-notes" rows="2" placeholder="Additional client notes or banking instructions..."></textarea>
+              </div>
+            </div>
+
+            <div class="billing-totals-box">
+              <div class="billing-totals-row"><span>Gross Subtotal</span><strong id="be-sum-subtotal">₹0.00</strong></div>
+              <div class="billing-totals-row"><span>Total Discounts</span><strong id="be-sum-discount">- ₹0.00</strong></div>
+              <div class="billing-totals-row"><span>Taxable Amount</span><strong id="be-sum-taxable">₹0.00</strong></div>
+              <div class="billing-totals-row"><span>Total GST / Tax</span><strong id="be-sum-tax">₹0.00</strong></div>
+              <div class="billing-totals-row"><span>Additional Charges</span><strong id="be-sum-charges">₹0.00</strong></div>
+              <div class="billing-totals-row grand"><span>GRAND TOTAL</span><strong id="be-sum-grand">₹0.00</strong></div>
+              <small style="color:var(--text-muted); margin-top:0.25rem;">All line items, taxes, and grand totals are validated server-side with exact 2-decimal precision.</small>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-billing-editor')">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-be-save">💾 Save Record</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CREDIT NOTE / CONTROLLED REVISION FOR FINALIZED INVOICE -->
+  <div class="modal-overlay" id="modal-credit-note">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <h3>Issue Credit Note / Controlled Adjustment</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-credit-note')">✕</button>
+      </div>
+      <form id="form-credit-note">
+        <input type="hidden" id="cn-invoice-id">
+        <div class="modal-body">
+          <div class="admin-info-callout" style="margin-bottom:1rem;">
+            🔒 Finalized invoices cannot be directly modified. Issuing a Credit Note preserves the original invoice immutably while crediting the adjusted amount and logging a full audit trail entry.
+          </div>
+          <p id="cn-invoice-summary" style="font-size:0.88rem; margin-bottom:1rem;"></p>
+          <div class="form-group">
+            <label class="form-label" for="cn-amount">Credit / Adjustment Amount (₹) *</label>
+            <input type="number" step="0.01" min="0.01" class="form-input" id="cn-amount" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cn-reason">Reason for Credit Note / Revision *</label>
+            <textarea class="form-textarea" id="cn-reason" rows="3" placeholder="e.g. Revised student count / approved concession / returned unit" required></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-credit-note')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Issue Credit Note</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CLIENT BILLING HISTORY -->
+  <div class="modal-overlay" id="modal-client-billing-history">
+    <div class="modal-card wide-modal">
+      <div class="modal-header">
+        <h3 id="cbh-title">Client Billing History</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-client-billing-history')">✕</button>
+      </div>
+      <div class="modal-body" id="cbh-body" style="max-height:76vh; overflow-y:auto;"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('modal-client-billing-history')">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DIRECT EMAIL COMPOSER WITH AUTO-ATTACHED PDF -->
+  <div class="modal-overlay" id="modal-send-email">
+    <div class="modal-card" style="max-width:680px;">
+      <div class="modal-header">
+        <h3>Send Official Document via Email</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-send-email')">✕</button>
+      </div>
+      <form id="form-send-email">
+        <input type="hidden" id="em-type">
+        <input type="hidden" id="em-record-id">
+        <div class="modal-body">
+          <div id="em-smtp-warning" class="admin-inline-alert hidden" role="alert" style="margin-bottom:0.9rem;"></div>
+          <div style="margin-bottom:0.9rem;">
+            <span class="attachment-chip" id="em-attachment-label">📎 Auto-attached A4 PDF: loading...</span>
+          </div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label" for="em-to">Recipient Email *</label>
+              <input type="email" class="form-input" id="em-to" placeholder="recipient@domain.com" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="em-cc">CC (Optional)</label>
+              <input type="text" class="form-input" id="em-cc" placeholder="cc1@domain.com, cc2@domain.com">
+            </div>
+            <div class="form-group full-width">
+              <label class="form-label" for="em-subject">Subject *</label>
+              <input type="text" class="form-input" id="em-subject" required>
+            </div>
+            <div class="form-group full-width">
+              <label class="form-label" for="em-body">Email Message Body *</label>
+              <textarea class="form-textarea" id="em-body" rows="8" required></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-send-email')">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-em-submit">📧 Send Email with PDF</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: HR CREATE STAFF LOGIN ACCOUNT -->
+  <div class="modal-overlay" id="modal-hr-staff-account">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <h3>Create Individual Staff Login Account</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-hr-staff-account')">✕</button>
+      </div>
+      <form id="form-hr-staff-account">
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="form-group full-width">
+              <label class="form-label" for="hr-sa-employee">Link to Employee Record (Optional)</label>
+              <select class="form-select" id="hr-sa-employee">
+                <option value="">-- Select Employee to Auto-Fill --</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="hr-sa-name">Full Name *</label>
+              <input type="text" class="form-input" id="hr-sa-name" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="hr-sa-username">Username *</label>
+              <input type="text" class="form-input" id="hr-sa-username" autocorrect="off" autocapitalize="none" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="hr-sa-email">Official Email</label>
+              <input type="email" class="form-input" id="hr-sa-email">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="hr-sa-password">Temporary Password *</label>
+              <input type="password" class="form-input" id="hr-sa-password" minlength="6" autocomplete="new-password" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="hr-sa-dept">Department</label>
+              <input type="text" class="form-input" id="hr-sa-dept" value="Technical">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="hr-sa-title">Job Title / Designation</label>
+              <input type="text" class="form-input" id="hr-sa-title" value="Staff Member">
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-hr-staff-account')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Staff Account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ASSIGN STAFF TASK -->
+  <div class="modal-overlay" id="modal-assign-task">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="modal-header">
+        <h3>Assign Task to Staff Member</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-assign-task')">✕</button>
+      </div>
+      <form id="form-assign-task">
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="form-group full-width">
+              <label class="form-label" for="task-assignee">Assign To *</label>
+              <select class="form-select" id="task-assignee" required></select>
+            </div>
+            <div class="form-group full-width">
+              <label class="form-label" for="task-title">Task Title *</label>
+              <input type="text" class="form-input" id="task-title" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="task-project">Project / Client</label>
+              <input type="text" class="form-input" id="task-project">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="task-due-date">Due Date</label>
+              <input type="date" class="form-input" id="task-due-date">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="task-priority">Priority</label>
+              <select class="form-select" id="task-priority">
+                <option value="Normal">Normal</option>
+                <option value="High">High</option>
+                <option value="Urgent">Urgent</option>
+              </select>
+            </div>
+            <div class="form-group full-width">
+              <label class="form-label" for="task-desc">Task Description</label>
+              <textarea class="form-textarea" id="task-desc" rows="3"></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-assign-task')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Assign Task</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: POST ANNOUNCEMENT -->
+  <div class="modal-overlay" id="modal-post-announcement">
+    <div class="modal-card" style="max-width:520px;">
+      <div class="modal-header">
+        <h3>Post Company Announcement</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-post-announcement')">✕</button>
+      </div>
+      <form id="form-post-announcement">
+        <div class="modal-body">
+          <div class="form-group">
+            <label class="form-label" for="ann-title">Title *</label>
+            <input type="text" class="form-input" id="ann-title" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ann-priority">Priority</label>
+            <select class="form-select" id="ann-priority">
+              <option value="Normal">Normal</option>
+              <option value="Important">Important</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ann-body">Message *</label>
+            <textarea class="form-textarea" id="ann-body" rows="4" required></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-post-announcement')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Publish Announcement</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- NATIVE ACCESSIBLE CONFIRMATION DIALOG -->
   <dialog id="admin-confirm-dialog" class="admin-native-dialog" aria-labelledby="admin-confirm-title">
     <h1 id="admin-confirm-title" class="admin-dialog-title">Confirm Administrative Action</h1>
@@ -2327,5 +2951,6 @@
 
   <script src="app.js"></script>
   <script src="admin-control.js"></script>
+  <script src="portal-enhancements.js"></script>
 </body>
 </html>

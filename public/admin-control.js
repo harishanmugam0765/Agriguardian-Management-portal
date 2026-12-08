@@ -107,11 +107,17 @@
     if (pill) pill.textContent = `ROLE: ${String(user.role || 'USER').toUpperCase()}`;
 
     // Gate sidebar navigation items according to RBAC permissions
+    const isStaffOnly = user.role === 'Staff';
     const navRules = {
-      hr: canDo('employee_management', 'view'),
+      'work-updates': canDo('daily_work_updates', 'view'),
+      hr: canDo('employee_management', 'view') && !isStaffOnly,
+      customers: canDo('quotations_invoices', 'view'),
+      vendors: canDo('quotations_invoices', 'view'),
       sales: canDo('quotations_invoices', 'view'),
       documents: canDo('hr_documents', 'view') || canDo('quotations_invoices', 'view'),
       approvals: canDo('quotations_invoices', 'approve') || canDo('hr_documents', 'approve'),
+      emails: canDo('hr_documents', 'send') || canDo('quotations_invoices', 'send') || user.role === 'Admin' || user.role === 'Director',
+      reports: canDo('quotations_invoices', 'view') || user.role === 'Director' || user.role === 'Admin',
       settings: canDo('company_settings', 'view') || canDo('template_management', 'view') ||
         canDo('sop_manual', 'view') || canDo('numbering_rules', 'view') ||
         canDo('roles_permissions', 'view') || canDo('audit_trail', 'view')
