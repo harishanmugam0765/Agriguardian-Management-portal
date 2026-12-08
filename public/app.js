@@ -843,6 +843,17 @@ function previewOfficialDoc(templateType) {
     });
   }
 
+  if (templateType === 'landscape-certificate' || templateType === 'sample-cert-completion') {
+    const certRec = (State.documents || []).find(d => (d.doc_no || '').includes('CERT') || (d.doc_type || '').toLowerCase().includes('cert'));
+    State.activePreviewDoc = certRec ? { type: 'document', id: certRec.id, ref: certRec.doc_no, htmlBackup: container.innerHTML } : null;
+  } else if (templateType === 'sample-school-quote') {
+    const qRec = (State.quotations || []).find(q => (q.quote_no || '').includes('SCH')) || (State.quotations || [])[0];
+    State.activePreviewDoc = qRec ? { type: 'quotation', id: qRec.id, ref: qRec.quote_no, htmlBackup: container.innerHTML } : null;
+  } else {
+    const internRec = (State.documents || []).find(d => (d.doc_type || '').toLowerCase().includes('intern') && (d.doc_type || '').toLowerCase().includes('offer'));
+    State.activePreviewDoc = internRec ? { type: 'document', id: internRec.id, ref: internRec.doc_no, htmlBackup: container.innerHTML } : null;
+  }
+  if (window.PortalEnhancements) window.PortalEnhancements.syncViewerToolbar();
   openModal('modal-doc-viewer');
 }
 
@@ -2221,6 +2232,8 @@ function previewDraftFromForm() {
     container.innerHTML = generateGeneralOfficialDocHTML(d);
   }
 
+  State.activePreviewDoc = null;
+  if (window.PortalEnhancements) window.PortalEnhancements.syncViewerToolbar();
   openModal('modal-doc-viewer');
 }
 
@@ -3017,10 +3030,14 @@ document.addEventListener('DOMContentLoaded', () => {
         <td><b>${formatINR(q.total_amount)}</b></td>
         <td style="font-size:0.75rem;">${escapeHTML(q.signatory)}</td>
         <td><span class="status-badge ${badgeClass(q.status)}">${q.status}</span></td>
-        <td>
+        <td style="display:flex; flex-wrap:wrap; gap:4px;">
           <button class="btn btn-secondary btn-sm" onclick="previewQuotation(${q.id})">Preview</button>
-          ${q.status === 'Approved' ? `<button class="btn btn-primary btn-sm" onclick="convertToInvoice(${q.id})">Convert to Invoice</button>` : ''}
-          ${q.status === 'Pending Approval' ? `<button class="btn btn-gold btn-sm" onclick="approveQuotation(${q.id})">Approve</button>` : ''}
+          <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openBillingEditor('quotation', ${q.id})">Edit</button>
+          <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.duplicateQuotation(${q.id})">Copy</button>
+          <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.downloadPdf('quotation', ${q.id}, '${escapeHTML(q.quote_no)}')">PDF</button>
+          <button class="btn btn-secondary btn-sm" onclick="window.PortalEnhancements?.openEmailComposer('quotation', ${q.id})">Email</button>
+          ${(q.status === 'Approved' || q.status === 'Sent') ? `<button class="btn btn-primary btn-sm" onclick="convertToInvoice(${q.id})">→ Invoice</button>` : ''}
+          ${(q.status === 'Pending Approval' || q.status === 'Review') ? `<button class="btn btn-gold btn-sm" onclick="approveQuotation(${q.id})">Approve</button>` : ''}
         </td>
       </tr>
     `).join('');

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
   <title>AgriGuardian Private Limited — Company Management Portal & Operations Manual</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261208">
   <link rel="icon" type="image/png" href="logo-shield.png">
 </head>
 <body class="unauthenticated">
@@ -2786,13 +2786,13 @@
   </div>
 
   <!-- MODAL: DIRECT EMAIL COMPOSER WITH AUTO-ATTACHED PDF -->
-  <div class="modal-overlay" id="modal-send-email">
+  <div class="modal-overlay" id="modal-send-email" style="z-index:250;">
     <div class="modal-card" style="max-width:720px;">
       <div class="modal-header">
         <h3>Send Official Document from AgriGuardian Gmail</h3>
         <button type="button" class="btn btn-secondary btn-sm" onclick="closeModal('modal-send-email')">✕</button>
       </div>
-      <form id="form-send-email" novalidate>
+      <form id="form-send-email" onsubmit="return window.PortalEnhancements ? window.PortalEnhancements.submitEmailForm(event) : false;" novalidate>
         <input type="hidden" id="em-type">
         <input type="hidden" id="em-record-id">
         <div class="modal-body" style="max-height:76vh; overflow-y:auto;">
@@ -2979,8 +2979,8 @@
     </form>
   </dialog>
 
-  <script src="app.js"></script>
-  <script src="admin-control.js"></script>
-  <script src="portal-enhancements.js"></script>
+  <script src="app.js?v=20261208"></script>
+  <script src="admin-control.js?v=20261208"></script>
+  <script src="portal-enhancements.js?v=20261208"></script>
 </body>
 </html>

@@ -962,6 +962,74 @@
     box.style.color = isError ? '#991b1b' : '#065f46';
     box.style.borderColor = isError ? '#fecaca' : '#a7f3d0';
     box.classList.remove('hidden');
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  let _isSendingEmail = false;
+  async function submitEmailForm(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    if (_isSendingEmail) return false;
+
+    const toEl = document.getElementById('em-to');
+    const to = (toEl?.value || '').trim();
+    const cc = (document.getElementById('em-cc')?.value || '').trim();
+    const subject = (document.getElementById('em-subject')?.value || '').trim();
+    const body = (document.getElementById('em-body')?.value || '').trim();
+    const type = (document.getElementById('em-type')?.value || '').trim();
+    const recordId = parseInt(document.getElementById('em-record-id')?.value || '', 10);
+
+    if (!type || !recordId || Number.isNaN(recordId)) {
+      const m = 'No saved document is linked to this email dialog. Please open Email from a saved document, quotation, invoice, or payment receipt row.';
+      showEmailFeedback(m, true);
+      alert(m);
+      return false;
+    }
+    if (!to || !EMAIL_REGEX.test(to)) {
+      const m = 'Please enter a valid recipient email address (e.g. name@example.com) before sending.';
+      showEmailFeedback(m, true);
+      toEl?.focus();
+      return false;
+    }
+    if (!subject || !body) {
+      showEmailFeedback('Email subject and message body cannot be empty.', true);
+      return false;
+    }
+
+    _isSendingEmail = true;
+    showEmailFeedback('');
+    const btn = document.getElementById('btn-em-submit');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Generating PDF & Sending via Gmail...'; }
+    try {
+      const res = await window.API.post('/api/send-document-email', {
+        type,
+        record_id: recordId,
+        to,
+        cc,
+        subject,
+        body
+      });
+      if (res && res.ok) {
+        const okMsg = `Email sent successfully from agriguardians@gmail.com to ${to} with attachment ${res.attachment || 'PDF'}!`;
+        showEmailFeedback(okMsg, false);
+        alert('✅ ' + okMsg);
+        if (typeof window.loadEmails === 'function') window.loadEmails();
+        loadDocumentEmailHistory(type, recordId);
+      } else {
+        const errMsg = res?.error || 'Gmail delivery failed. Please check Admin Control → Official AgriGuardian Gmail Configuration.';
+        showEmailFeedback(errMsg, true);
+        alert('❌ Email Delivery Failed:\n' + errMsg);
+        if (typeof window.loadEmails === 'function') window.loadEmails();
+        loadDocumentEmailHistory(type, recordId);
+      }
+    } catch (err) {
+      const errMsg = `Unexpected error sending email: ${err.message}`;
+      showEmailFeedback(errMsg, true);
+      alert('❌ ' + errMsg);
+    } finally {
+      _isSendingEmail = false;
+      if (btn) { btn.disabled = false; btn.textContent = '📧 Confirm & Send from agriguardians@gmail.com'; }
+    }
+    return false;
   }
 
   async function loadDocumentEmailHistory(type, recordId) {
@@ -991,7 +1059,22 @@
 
   async function openEmailComposer(type, recordId) {
     showEmailFeedback('');
-    const res = await window.API.get(`/api/email-template/${encodeURIComponent(type)}/${encodeURIComponent(recordId)}`);
+    let res = null;
+    try {
+      const resp = await fetch(`/api/email-template/${encodeURIComponent(type)}/${encodeURIComponent(recordId)}`, {
+        headers: window.API.headers()
+      });
+      if (resp.status === 401) {
+        if (typeof window.handleSessionExpired === 'function') {
+          window.handleSessionExpired('Your session expired. Please sign in again.');
+        }
+        return;
+      }
+      res = await resp.json().catch(() => ({ ok: false, error: `Server returned HTTP ${resp.status}` }));
+      if (!resp.ok && res.ok === undefined) res.ok = false;
+    } catch (err) {
+      res = { ok: false, error: err.message || 'Network error contacting server.' };
+    }
     if (!res || !res.ok) {
       alert(`Unable to prepare email template: ${res?.error || 'Record not found or insufficient permissions.'}`);
       return;
@@ -1015,7 +1098,7 @@
     const warnBox = document.getElementById('em-smtp-warning');
     if (warnBox) {
       if (!res.smtp_configured) {
-        warnBox.textContent = '⚠️ Gmail App Password for agriguardians@gmail.com is not configured yet. Configure it in Admin Control → Official AgriGuardian Gmail SMTP Settings (smtp.gmail.com, Port 587, STARTTLS) or set GMAIL_APP_PASSWORD on the server before sending live emails.';
+        warnBox.textContent = '⚠️ Official AgriGuardian Gmail delivery is not configured yet. Configure the Gmail HTTPS Bridge (Port 443) in Admin Control → Official AgriGuardian Gmail Configuration before sending live emails.';
         warnBox.classList.remove('hidden');
       } else {
         warnBox.classList.add('hidden');
@@ -1036,7 +1119,7 @@
       if (res && res.ok) {
         alert(`✅ Email resent successfully from agriguardians@gmail.com to ${res.recipient}!\nMessage ID: ${res.message_id || 'Confirmed'}`);
       } else {
-        alert(`❌ Resend Failed:\n${res?.error || 'Gmail SMTP delivery failed.'}`);
+        alert(`❌ Resend Failed:\n${res?.error || 'Gmail delivery failed.'}`);
       }
       if (typeof window.loadEmails === 'function') window.loadEmails();
       const curType = document.getElementById('em-type')?.value;
@@ -1050,7 +1133,7 @@
   function emailActivePreviewDoc() {
     const active = window.State.activePreviewDoc;
     if (!active || !active.id) {
-      alert('Please save the document first before sending it via email.');
+      alert('This is an unsaved template preview. Click "+ Draft Official Document" → Save & Issue first, or click "Email" directly on any saved document, quotation, invoice, or receipt row.');
       return;
     }
     openEmailComposer(active.type, active.id);
@@ -1270,56 +1353,7 @@
       }
     });
 
-    // Direct Email Composer Submit (with strict email validation & duplicate-click protection)
-    let isSendingEmail = false;
-    document.getElementById('form-send-email')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (isSendingEmail) return;
-
-      const to = document.getElementById('em-to').value.trim();
-      const cc = document.getElementById('em-cc').value.trim();
-      const subject = document.getElementById('em-subject').value.trim();
-      const body = document.getElementById('em-body').value.trim();
-      const type = document.getElementById('em-type').value;
-      const recordId = parseInt(document.getElementById('em-record-id').value, 10);
-
-      if (!to || !EMAIL_REGEX.test(to)) {
-        showEmailFeedback('Please enter a valid recipient email address (e.g. name@example.com) before sending.', true);
-        document.getElementById('em-to')?.focus();
-        return;
-      }
-      if (!subject || !body) {
-        showEmailFeedback('Email subject and message body cannot be empty.', true);
-        return;
-      }
-
-      isSendingEmail = true;
-      showEmailFeedback('');
-      const btn = document.getElementById('btn-em-submit');
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ Generating PDF & Sending via Gmail...'; }
-      try {
-        const res = await window.API.post('/api/send-document-email', {
-          type,
-          record_id: recordId,
-          to,
-          cc,
-          subject,
-          body
-        });
-        if (res && res.ok) {
-          showEmailFeedback(`Email sent successfully from agriguardians@gmail.com to ${to} with attachment ${res.attachment || 'PDF'}!`, false);
-          if (typeof window.loadEmails === 'function') window.loadEmails();
-          loadDocumentEmailHistory(type, recordId);
-        } else {
-          showEmailFeedback(res?.error || 'Gmail SMTP delivery failed. Verify Gmail App Password in Admin Control.', true);
-          if (typeof window.loadEmails === 'function') window.loadEmails();
-          loadDocumentEmailHistory(type, recordId);
-        }
-      } finally {
-        isSendingEmail = false;
-        if (btn) { btn.disabled = false; btn.textContent = '📧 Confirm & Send from agriguardians@gmail.com'; }
-      }
-    });
+    // Note: #form-send-email calls window.PortalEnhancements.submitEmailForm(event) directly via onsubmit.
 
     // Admin Gmail Settings Save & Test
     document.getElementById('form-admin-email-settings')?.addEventListener('submit', async (e) => {
@@ -1383,10 +1417,17 @@
     syncViewerToolbar,
     toggleExactPdfPreview,
     openEmailComposer,
+    submitEmailForm,
     resendFailedEmail,
     emailActivePreviewDoc,
     loadAdminEmailSettings,
     scrollToGmailSettings,
     downloadDbBackup
   };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
 })();

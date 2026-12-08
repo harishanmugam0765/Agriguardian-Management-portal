@@ -154,7 +154,7 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
 
   async function sendViaGmailBridge({ bridgeUrl, bridgeSecret, fromName, to, cc, subject, text, html, filename, pdfBuffer, verifyOnly = false }) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 45000);
     try {
       const payload = verifyOnly
         ? { action: 'verify', secret: bridgeSecret }
