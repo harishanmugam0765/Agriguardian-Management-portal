@@ -154,7 +154,7 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
 
   async function sendViaGmailBridge({ bridgeUrl, bridgeSecret, fromName, to, cc, subject, text, html, filename, pdfBuffer, verifyOnly = false }) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
       const payload = verifyOnly
         ? { action: 'verify', secret: bridgeSecret }
@@ -175,21 +175,46 @@ function createEmailService({ run, get, all, adminControl, pdfGenerator }) {
             }
           };
 
-      const res = await fetch(bridgeUrl, {
+      let res = await fetch(bridgeUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify(payload),
-        redirect: 'follow',
+        redirect: 'manual',
         signal: controller.signal
       });
+
+      // Google Apps Script executes doPost() and responds with 302 -> script.googleusercontent.com/macros/echo?...
+      let hops = 0;
+      while ([301, 302, 303, 307, 308].includes(res.status) && hops < 5) {
+        const loc = res.headers.get('location');
+        if (!loc) break;
+        const nextUrl = new URL(loc, bridgeUrl).toString();
+        res = await fetch(nextUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal
+        });
+        hops++;
+      }
 
       const rawText = await res.text();
       let data = null;
       try { data = JSON.parse(rawText); } catch (_) {}
 
       if (!res.ok || !data || !data.ok) {
-        const detail = data?.error || (rawText.includes('<!DOCTYPE') ? 'Google Apps Script returned an HTML login/error page. Make sure the Web App is deployed with "Execute as: Me (agriguardians@gmail.com)" and "Who has access: Anyone".' : rawText.substring(0, 220));
-        throw new Error(detail || `Gmail HTTPS Bridge HTTP ${res.status}`);
+        let detail = data?.error;
+        if (!detail) {
+          const titleMatch = rawText.match(/<title[^>]*>([^<]+)<\/title>/i);
+          const cleanSnippet = rawText
+            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .substring(0, 260);
+          detail = `Google Apps Script HTTP ${res.status}${titleMatch ? ` (${titleMatch[1].trim()})` : ''}: ${cleanSnippet || 'Empty response'}`;
+        }
+        throw new Error(detail);
       }
       return data;
     } finally {
