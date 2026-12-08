@@ -29,7 +29,7 @@ const DATA_DIR = path.join(__dirname, 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
-const DB_PATH = path.join(DATA_DIR, 'agriguardian.db');
+const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'agriguardian.db');
 
 // Initialize SQLite Database
 const db = new sqlite3.Database(DB_PATH, (err) => {
@@ -62,21 +62,32 @@ const all = (sql, params = []) => new Promise((resolve, reject) => {
   });
 });
 
-// Audit Logger
-async function logAudit(userName, action, entity, entityRef, details) {
-  try {
-    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
-    await run(
-      `INSERT INTO audit_logs (user_name, action, entity, entity_ref, details, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [userName || 'System', action, entity, entityRef || '-', details || '', now]
-    );
-  } catch (err) {
-    console.error('Audit log error:', err.message);
-  }
+// Initialize Configurable Numbering Engine & Admin Control Module
+const { createNumberingEngine } = require('./server/numberingEngine');
+const { createAdminControl } = require('./server/adminControl');
+
+const numberingEngine = createNumberingEngine({ run, get, all });
+const adminControl = createAdminControl({ app, run, get, all, JWT_SECRET, numberingEngine });
+
+// Audit Logger (delegates to structured append-only audit logger)
+async function logAudit(userName, action, entity, entityRef, details, extra = {}) {
+  const actor = extra.req?.user;
+  await adminControl.logAuditEvent({
+    userId: actor?.id ?? extra.userId ?? null,
+    userName: actor?.name || userName || 'System',
+    userRole: actor?.role || extra.userRole || 'System',
+    action,
+    recordType: extra.recordType || entity || 'System',
+    recordId: extra.recordId || entityRef || '-',
+    documentNumber: extra.documentNumber || entityRef || '-',
+    previousValue: extra.previousValue ?? null,
+    newValue: extra.newValue ?? null,
+    details: details || '',
+    actionResult: extra.actionResult || 'Success'
+  });
 }
 
-// Atomic Sequence Number Generator
+// Legacy Atomic Sequence Number Generator (used only for auxiliary codes like CUS/VEN/DOC)
 async function getNextNumber(prefix, year) {
   const key = `${prefix}-${year}`;
   const row = await get(`SELECT current_seq FROM sequence_counters WHERE seq_key = ?`, [key]);
@@ -553,6 +564,9 @@ async function initDatabase() {
       'SAIVIGNESH R V', 'FOUNDER & CEO', '2025-12-15', '-', 'Issued', '{}', now
     ]);
   }
+
+  // Initialize Admin Control tables, migrations, default roles, templates, SOPs, signatories, and numbering rules
+  await adminControl.initAdminSchema();
 }
 
 // =========================================================================
@@ -572,7 +586,7 @@ app.post('/api/auth/login', async (req, res) => {
     );
 
     if (!user) {
-      await logAudit(cleanUser || 'Anonymous', 'LOGIN_FAILED', 'Authentication', '-', `Failed login for non-existent user: ${cleanUser}`);
+      await logAudit(cleanUser || 'Anonymous', 'LOGIN_FAILED', 'Authentication', '-', `Failed login for non-existent user: ${cleanUser}`, { actionResult: 'Failed' });
       return res.status(401).json({ ok: false, error: 'Invalid username or official email address.' });
     }
 
@@ -585,9 +599,11 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     if (!passwordValid) {
-      await logAudit(user.name, 'LOGIN_FAILED', 'Authentication', `USER-${user.id}`, `Incorrect password attempt for ${user.username}`);
+      await logAudit(user.name, 'LOGIN_FAILED', 'Authentication', `USER-${user.id}`, `Incorrect password attempt for ${user.username}`, { userId: user.id, userRole: user.role, actionResult: 'Failed' });
       return res.status(401).json({ ok: false, error: 'Invalid username or password.' });
     }
+
+    const permissions = await adminControl.getRolePermissions(user.role);
 
     // Issue signed JWT token
     const token = jwt.sign(
@@ -596,7 +612,7 @@ app.post('/api/auth/login', async (req, res) => {
       { expiresIn: '12h' }
     );
 
-    await logAudit(user.name, 'USER_LOGIN', 'Authentication', `USER-${user.id}`, `${user.name} signed in dynamically as ${user.role}`);
+    await logAudit(user.name, 'USER_LOGIN', 'Authentication', `USER-${user.id}`, `${user.name} signed in dynamically as ${user.role}`, { userId: user.id, userRole: user.role });
 
     res.json({
       ok: true,
@@ -606,9 +622,11 @@ app.post('/api/auth/login', async (req, res) => {
         username: user.username,
         name: user.name,
         role: user.role,
+        normalized_role: adminControl.normalizeRoleName(user.role),
         title: user.title,
         department: user.department,
-        email: user.email
+        email: user.email,
+        permissions
       }
     });
   } catch (err) {
@@ -617,46 +635,19 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // Auth: Logout
-app.post('/api/auth/logout', async (req, res) => {
-  const author = req.body.name || 'User';
-  await logAudit(author, 'USER_LOGOUT', 'Authentication', '-', `${author} signed out`);
+app.post('/api/auth/logout', adminControl.attachOptionalUser, async (req, res) => {
+  const author = req.user?.name || req.body.name || 'User';
+  await logAudit(author, 'USER_LOGOUT', 'Authentication', req.user ? `USER-${req.user.id}` : '-', `${author} signed out`, { req });
   res.json({ ok: true, message: 'Logged out successfully' });
 });
 
 // Auth: Me
-app.get('/api/auth/me', async (req, res) => {
-  try {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    let userId = null;
-
-    if (token) {
-      try {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        userId = decoded.id;
-      } catch (e) {
-        if (token.includes('ag-token-')) {
-          userId = parseInt(token.split('ag-token-')[1].split('-')[0], 10);
-        }
-      }
-    }
-
-    if (!userId) {
-      return res.status(401).json({ ok: false, error: 'Not authenticated' });
-    }
-
-    const user = await get(`SELECT id, username, name, role, title, department, email FROM users WHERE id = ?`, [userId]);
-    if (user) {
-      return res.json({ ok: true, user });
-    }
-    res.status(401).json({ ok: false, error: 'User not found' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+app.get('/api/auth/me', adminControl.authenticateRequest, async (req, res) => {
+  res.json({ ok: true, user: req.user });
 });
 
 // Auth: Users List
-app.get('/api/auth/users', async (req, res) => {
+app.get('/api/auth/users', adminControl.authenticateRequest, async (req, res) => {
   try {
     const users = await all(`SELECT id, username, name, role, title, department, email FROM users ORDER BY id ASC`);
     res.json(users);
@@ -745,59 +736,76 @@ app.get('/api/dashboard', async (req, res) => {
 });
 
 // Employees CRUD
-app.get('/api/employees', async (req, res) => {
+app.get('/api/employees', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'view'), async (req, res) => {
   try {
-    const list = await all(`SELECT * FROM employees ORDER BY id ASC`);
+    const scope = req.user.permissions.employee_management?.scope;
+    let list;
+    if (scope === 'own') {
+      list = await all(`SELECT * FROM employees WHERE LOWER(email) = LOWER(?) OR LOWER(name) = LOWER(?) ORDER BY id ASC`, [req.user.email || '', req.user.name || '']);
+    } else {
+      list = await all(`SELECT * FROM employees ORDER BY id ASC`);
+    }
     res.json(list);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/employees', async (req, res) => {
+app.post('/api/employees', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'create'), async (req, res) => {
   try {
-    const year = new Date().getFullYear();
-    const seq = await getNextNumber('EMP', year);
-    const code = `AG-EMP-${year}-${String(seq).padStart(4, '0')}`;
+    const targetYear = req.body.year ? parseInt(req.body.year, 10) : new Date().getFullYear();
+    const generated = await numberingEngine.generateNextNumber('employee_id', { year: targetYear });
+    const code = generated.number;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    const { name, designation, department, joining_date, email, phone, salary, address, author } = req.body;
-    await run(
+    const { name, designation, department, joining_date, email, phone, salary, address } = req.body;
+    const ins = await run(
       `INSERT INTO employees (name, employee_code, designation, department, joining_date, email, phone, status, salary, address, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)`,
       [name, code, designation, department, joining_date || now.substring(0, 10), email || '', phone || '', salary || '₹35,000/mo', address || '', now]
     );
 
-    await logAudit(author || 'HR Admin', 'REGISTER_EMPLOYEE', 'Employee', code, `Onboarded ${name}`);
-    res.status(201).json({ ok: true, employee_code: code });
+    await logAudit(req.user.name, 'REGISTER_EMPLOYEE', 'Employee', code, `Onboarded ${name}`, {
+      req, recordId: `EMP-${ins.lastID}`, documentNumber: code, newValue: { name, employee_code: code, designation, department }
+    });
+    res.status(201).json({ ok: true, id: ins.lastID, employee_code: code });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.put('/api/employees/:id', async (req, res) => {
+app.put('/api/employees/:id', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'edit'), async (req, res) => {
   try {
     const eid = parseInt(req.params.id, 10);
-    const { name, designation, department, joining_date, email, phone, salary, status, author } = req.body;
+    const prev = await get(`SELECT * FROM employees WHERE id = ?`, [eid]);
+    if (!prev) return res.status(404).json({ error: 'Employee not found' });
 
+    const { name, designation, department, joining_date, email, phone, salary, status } = req.body;
     await run(
       `UPDATE employees SET name=?, designation=?, department=?, joining_date=?, email=?, phone=?, salary=?, status=?
        WHERE id=?`,
       [name, designation, department, joining_date, email || '', phone || '', salary || '₹35,000/mo', status || 'Active', eid]
     );
 
-    await logAudit(author || 'HR Manager', 'UPDATE_EMPLOYEE', 'Employee', `EMP-${eid}`, `Updated employee ${name}`);
+    await logAudit(req.user.name, 'UPDATE_EMPLOYEE', 'Employee', prev.employee_code, `Updated employee ${name}`, {
+      req, recordId: `EMP-${eid}`, documentNumber: prev.employee_code,
+      previousValue: { name: prev.name, designation: prev.designation, department: prev.department, status: prev.status },
+      newValue: { name, designation, department, status: status || 'Active' }
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/employees/:id', async (req, res) => {
+app.delete('/api/employees/:id', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'delete'), async (req, res) => {
   try {
     const eid = parseInt(req.params.id, 10);
+    const prev = await get(`SELECT * FROM employees WHERE id = ?`, [eid]);
     await run(`DELETE FROM employees WHERE id=?`, [eid]);
-    await logAudit('Super Admin', 'DELETE_EMPLOYEE', 'Employee', `EMP-${eid}`, `Removed employee ID ${eid}`);
+    await logAudit(req.user.name, 'DELETE_EMPLOYEE', 'Employee', prev?.employee_code || `EMP-${eid}`, `Removed employee ${prev?.name || eid} (ID permanently retired)`, {
+      req, recordId: `EMP-${eid}`, documentNumber: prev?.employee_code || `EMP-${eid}`, previousValue: prev
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -805,7 +813,7 @@ app.delete('/api/employees/:id', async (req, res) => {
 });
 
 // Interns CRUD
-app.get('/api/interns', async (req, res) => {
+app.get('/api/interns', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'view'), async (req, res) => {
   try {
     const list = await all(`SELECT * FROM interns ORDER BY id ASC`);
     res.json(list);
@@ -814,50 +822,61 @@ app.get('/api/interns', async (req, res) => {
   }
 });
 
-app.post('/api/interns', async (req, res) => {
+app.post('/api/interns', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'create'), async (req, res) => {
   try {
-    const year = new Date().getFullYear();
-    const seq = await getNextNumber('INT', year);
-    const code = `AG-INT-${year}-${String(seq).padStart(4, '0')}`;
+    const targetYear = req.body.year ? parseInt(req.body.year, 10) : new Date().getFullYear();
+    const generated = await numberingEngine.generateNextNumber('intern_id', { year: targetYear });
+    const code = generated.number;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    const { name, college, designation, domain, joining_date, end_date, mentor, stipend, email, phone, author } = req.body;
-    await run(
+    const { name, college, designation, domain, joining_date, end_date, mentor, stipend, email, phone } = req.body;
+    const ins = await run(
       `INSERT INTO interns (name, intern_code, college, designation, domain, joining_date, end_date, mentor, stipend, email, phone, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)`,
       [name, code, college || '', designation, domain || designation, joining_date || now.substring(0, 10), end_date || now.substring(0, 10), mentor || 'Jas Annuncia M', stipend || 'Performance Stipend', email || '', phone || '', now]
     );
 
-    await logAudit(author || 'HR Admin', 'REGISTER_INTERN', 'Intern', code, `Onboarded intern ${name}`);
-    res.status(201).json({ ok: true, intern_code: code });
+    await logAudit(req.user.name, 'REGISTER_INTERN', 'Intern', code, `Onboarded intern ${name}`, {
+      req, recordId: `INT-${ins.lastID}`, documentNumber: code, newValue: { name, intern_code: code, college, designation }
+    });
+    res.status(201).json({ ok: true, id: ins.lastID, intern_code: code });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.put('/api/interns/:id', async (req, res) => {
+app.put('/api/interns/:id', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'edit'), async (req, res) => {
   try {
     const iid = parseInt(req.params.id, 10);
-    const { name, college, designation, domain, joining_date, end_date, mentor, stipend, email, phone, status, author } = req.body;
+    const prev = await get(`SELECT * FROM interns WHERE id = ?`, [iid]);
+    if (!prev) return res.status(404).json({ error: 'Intern not found' });
 
+    const { name, college, designation, domain, joining_date, end_date, mentor, stipend, email, phone, status } = req.body;
     await run(
       `UPDATE interns SET name=?, college=?, designation=?, domain=?, joining_date=?, end_date=?, mentor=?, stipend=?, email=?, phone=?, status=?
        WHERE id=?`,
       [name, college || '', designation, domain || designation, joining_date, end_date, mentor || 'Jas Annuncia M', stipend || 'Performance Stipend', email || '', phone || '', status || 'Active', iid]
     );
 
-    await logAudit(author || 'HR Manager', 'UPDATE_INTERN', 'Intern', `INT-${iid}`, `Updated intern ${name}`);
+    await logAudit(req.user.name, 'UPDATE_INTERN', 'Intern', prev.intern_code, `Updated intern ${name}`, {
+      req, recordId: `INT-${iid}`, documentNumber: prev.intern_code,
+      previousValue: { name: prev.name, status: prev.status, mentor: prev.mentor },
+      newValue: { name, status: status || 'Active', mentor: mentor || 'Jas Annuncia M' }
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/interns/:id', async (req, res) => {
+app.delete('/api/interns/:id', adminControl.authenticateRequest, adminControl.requirePermission('employee_management', 'delete'), async (req, res) => {
   try {
     const iid = parseInt(req.params.id, 10);
+    const prev = await get(`SELECT * FROM interns WHERE id = ?`, [iid]);
     await run(`DELETE FROM interns WHERE id=?`, [iid]);
-    await logAudit('HR Manager', 'DELETE_INTERN', 'Intern', `INT-${iid}`, `Removed intern ID ${iid}`);
+    await logAudit(req.user.name, 'DELETE_INTERN', 'Intern', prev?.intern_code || `INT-${iid}`, `Removed intern ${prev?.name || iid} (ID permanently retired)`, {
+      req, recordId: `INT-${iid}`, documentNumber: prev?.intern_code || `INT-${iid}`, previousValue: prev
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -994,13 +1013,23 @@ app.get('/api/products', async (req, res) => {
   }
 });
 
+// Helper to parse rendered_snapshot_json safely
+function parseSnapshotField(row) {
+  if (!row) return row;
+  if (row.rendered_snapshot_json) {
+    try { row.rendered_snapshot = JSON.parse(row.rendered_snapshot_json); } catch (_) { row.rendered_snapshot = null; }
+  }
+  return row;
+}
+
 // Quotations
-app.get('/api/quotations', async (req, res) => {
+app.get('/api/quotations', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'view'), async (req, res) => {
   try {
     const list = await all(`SELECT * FROM quotations ORDER BY id DESC`);
     for (const q of list) {
       try { q.line_items = JSON.parse(q.line_items_json || '[]'); } catch (e) { q.line_items = []; }
       try { q.milestones = JSON.parse(q.milestones_json || '[]'); } catch (e) { q.milestones = []; }
+      parseSnapshotField(q);
     }
     res.json(list);
   } catch (err) {
@@ -1008,91 +1037,118 @@ app.get('/api/quotations', async (req, res) => {
   }
 });
 
-app.post('/api/quotations', async (req, res) => {
+app.post('/api/quotations', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'create'), async (req, res) => {
   try {
-    const year = new Date().getFullYear();
-    const { category, customer_id, customer_name, contact_details, billing_address, target_cohort, project_title, line_items, milestones, subtotal, total_amount, signatory, author } = req.body;
+    const targetYear = req.body.year ? parseInt(req.body.year, 10) : new Date().getFullYear();
+    const {
+      category, customer_id, customer_name, contact_details, billing_address,
+      target_cohort, project_title, line_items, milestones, subtotal, total_amount,
+      signatory, signatory_id
+    } = req.body;
 
-    let quoteNo = '';
-    if (category === 'School') {
-      const seq = await getNextNumber('SCH', year);
-      quoteNo = `QTN-${year}-SCH${String(seq).padStart(2, '0')}`;
-    } else {
-      const seq = await getNextNumber('QUO', year);
-      quoteNo = `AG-QUO-${year}-${String(seq).padStart(4, '0')}`;
-    }
+    const cleanCat = category === 'Farmer' ? 'Farmer' : 'School';
+    const ruleKey = cleanCat === 'School' ? 'school_quotation' : 'farmer_quotation';
+    const templateKey = cleanCat === 'School' ? 'school_quotation' : 'farmer_quotation';
 
+    const generated = await numberingEngine.generateNextNumber(ruleKey, { year: targetYear });
+    const quoteNo = generated.number;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
     const validUntil = new Date(Date.now() + 30 * 86400000).toISOString().substring(0, 10);
 
-    await run(
+    // Freeze live company details, banking info, active template, and signatory into immutable snapshot
+    const snapshot = await adminControl.buildDocumentSnapshot({
+      templateKey,
+      includeBanking: true,
+      signatoryId: signatory_id,
+      signatoryName: signatory
+    });
+    const bankSummary = snapshot.banking
+      ? `Bank Name: ${snapshot.banking.bank_name} | A/c Holder: ${snapshot.banking.bank_account_holder} | A/c no: ${snapshot.banking.bank_acc} | IFSC: ${snapshot.banking.bank_ifsc} | Branch: ${snapshot.banking.bank_branch}`
+      : '';
+    const termsText = snapshot.template?.terms_and_conditions || '1. Fee covers all students with all materials.\n2. Bi-weekly progress reports shared.';
+
+    const ins = await run(
       `INSERT INTO quotations (
         quote_no, category, customer_id, customer_name, contact_details, billing_address,
         target_cohort, project_title, quote_date, valid_until, line_items_json, milestones_json,
         subtotal, discount, tax_amount, total_amount, commercial_terms, bank_details,
-        prepared_by, signatory, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?)`,
+        prepared_by, signatory, status, rendered_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?, ?)`,
       [
-        quoteNo, category || 'School', customer_id || 1, customer_name,
+        quoteNo, cleanCat, customer_id || 1, customer_name,
         contact_details || '', billing_address || '', target_cohort || '', project_title,
         now.substring(0, 10), validUntil,
         JSON.stringify(line_items || []), JSON.stringify(milestones || []),
         subtotal || total_amount, 0, 0, total_amount,
-        '1. Fee covers all students with all materials.\n2. Bi-weekly progress reports shared.',
-        'Union Bank of India | A/c: 520101269970136 | IFSC: UBIN0912786',
-        author || 'Operations', signatory || 'SAIVIGNESH R V', now
+        termsText, bankSummary,
+        req.user.name, snapshot.signatory?.full_name || signatory || 'SAIVIGNESH R V',
+        JSON.stringify(snapshot), now
       ]
     );
 
-    await logAudit(author || 'Operations', 'CREATE_QUOTATION', 'Quotation', quoteNo, `Created ${category} quote for ₹${total_amount}`);
-    res.status(201).json({ ok: true, quote_no: quoteNo });
+    await logAudit(req.user.name, 'CREATE_QUOTATION', 'Quotation', quoteNo, `Created ${cleanCat} quote for ₹${total_amount}`, {
+      req, recordId: `QTN-${ins.lastID}`, documentNumber: quoteNo,
+      newValue: { quote_no: quoteNo, category: cleanCat, customer_name, total_amount, template_version: snapshot.template_version }
+    });
+    res.status(201).json({ ok: true, id: ins.lastID, quote_no: quoteNo, rendered_snapshot: snapshot });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
 // Convert Quotation to Invoice
-app.post('/api/quotations/:id/convert-to-invoice', async (req, res) => {
+app.post('/api/quotations/:id/convert-to-invoice', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'create'), async (req, res) => {
   try {
     const qid = parseInt(req.params.id, 10);
     const quote = await get(`SELECT * FROM quotations WHERE id = ?`, [qid]);
     if (!quote) return res.status(404).json({ error: 'Quotation not found' });
 
-    const year = new Date().getFullYear();
-    const seq = await getNextNumber('INV', year);
-    const invoiceNo = `AG-INV-${year}-${String(seq).padStart(4, '0')}`;
+    const targetYear = req.body.year ? parseInt(req.body.year, 10) : new Date().getFullYear();
+    const generated = await numberingEngine.generateNextNumber('invoice', { year: targetYear });
+    const invoiceNo = generated.number;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
     const dueDate = new Date(Date.now() + 15 * 86400000).toISOString().substring(0, 10);
 
-    await run(
+    // Capture immutable invoice snapshot (with current company + banking + invoice template + default finance signatory)
+    const snapshot = await adminControl.buildDocumentSnapshot({
+      templateKey: 'invoice',
+      includeBanking: true
+    });
+
+    const ins = await run(
       `INSERT INTO invoices (
         invoice_no, quotation_id, quotation_ref, customer_id, customer_name, customer_category,
         billing_address, invoice_date, due_date, line_items_json, subtotal, discount, tax_amount,
-        total_amount, amount_paid, balance, status, payment_terms, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Unpaid', ?, ?)`,
+        total_amount, amount_paid, balance, status, payment_terms, rendered_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'Unpaid', ?, ?, ?)`,
       [
         invoiceNo, quote.id, quote.quote_no, quote.customer_id, quote.customer_name, quote.category,
         quote.billing_address, now.substring(0, 10), dueDate, quote.line_items_json,
         quote.subtotal, quote.discount, quote.tax_amount, quote.total_amount,
-        quote.total_amount, 'Payment due within 15 days of invoice date', now
+        quote.total_amount, snapshot.template?.terms_and_conditions || 'Payment due within 15 days of invoice date',
+        JSON.stringify(snapshot), now
       ]
     );
 
     await run(`UPDATE quotations SET status = 'Converted to Invoice' WHERE id = ?`, [qid]);
-    await logAudit('Finance Team', 'CONVERT_QUOTE_TO_INVOICE', 'Invoice', invoiceNo, `Converted ${quote.quote_no} to ${invoiceNo}`);
+    await logAudit(req.user.name, 'CONVERT_QUOTE_TO_INVOICE', 'Invoice', invoiceNo, `Converted ${quote.quote_no} to ${invoiceNo}`, {
+      req, recordId: `INV-${ins.lastID}`, documentNumber: invoiceNo,
+      newValue: { invoice_no: invoiceNo, quotation_ref: quote.quote_no, total_amount: quote.total_amount, template_version: snapshot.template_version }
+    });
 
-    res.json({ ok: true, invoice_no: invoiceNo });
+    res.json({ ok: true, id: ins.lastID, invoice_no: invoiceNo, rendered_snapshot: snapshot });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
 // Invoices
-app.get('/api/invoices', async (req, res) => {
+app.get('/api/invoices', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'view'), async (req, res) => {
   try {
     const list = await all(`SELECT * FROM invoices ORDER BY id DESC`);
     for (const inv of list) {
       try { inv.line_items = JSON.parse(inv.line_items_json || '[]'); } catch (e) { inv.line_items = []; }
+      parseSnapshotField(inv);
     }
     res.json(list);
   } catch (err) {
@@ -1101,31 +1157,37 @@ app.get('/api/invoices', async (req, res) => {
 });
 
 // Payments
-app.get('/api/payments', async (req, res) => {
+app.get('/api/payments', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'view'), async (req, res) => {
   try {
     const list = await all(`SELECT * FROM payments ORDER BY id DESC`);
+    for (const p of list) parseSnapshotField(p);
     res.json(list);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/payments', async (req, res) => {
+app.post('/api/payments', adminControl.authenticateRequest, adminControl.requirePermission('quotations_invoices', 'create'), async (req, res) => {
   try {
-    const { invoice_id, amount, payment_mode, reference_no, notes, author } = req.body;
+    const { invoice_id, amount, payment_mode, reference_no, notes, year } = req.body;
     const inv = await get(`SELECT * FROM invoices WHERE id = ?`, [invoice_id]);
     if (!inv) return res.status(404).json({ error: 'Invoice not found' });
 
     const payAmount = parseFloat(amount) || 0;
-    const year = new Date().getFullYear();
-    const seq = await getNextNumber('RCP', year);
-    const receiptNo = `AG-RCP-${year}-${String(seq).padStart(4, '0')}`;
+    const targetYear = year ? parseInt(year, 10) : new Date().getFullYear();
+    const generated = await numberingEngine.generateNextNumber('payment_receipt', { year: targetYear });
+    const receiptNo = generated.number;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    await run(
-      `INSERT INTO payments (receipt_no, invoice_id, invoice_no, customer_name, payment_date, amount, payment_mode, reference_no, notes, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [receiptNo, inv.id, inv.invoice_no, inv.customer_name, now.substring(0, 10), payAmount, payment_mode || 'Bank Transfer', reference_no || '-', notes || '', now]
+    const snapshot = await adminControl.buildDocumentSnapshot({
+      templateKey: 'payment_receipt',
+      includeBanking: true
+    });
+
+    const ins = await run(
+      `INSERT INTO payments (receipt_no, invoice_id, invoice_no, customer_name, payment_date, amount, payment_mode, reference_no, notes, rendered_snapshot_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [receiptNo, inv.id, inv.invoice_no, inv.customer_name, now.substring(0, 10), payAmount, payment_mode || 'Bank Transfer', reference_no || '-', notes || '', JSON.stringify(snapshot), now]
     );
 
     const newPaid = inv.amount_paid + payAmount;
@@ -1133,46 +1195,67 @@ app.post('/api/payments', async (req, res) => {
     const newStatus = newBalance <= 0 ? 'Paid' : 'Partially Paid';
 
     await run(`UPDATE invoices SET amount_paid = ?, balance = ?, status = ? WHERE id = ?`, [newPaid, newBalance, newStatus, inv.id]);
-    await logAudit(author || 'Finance Manager', 'RECORD_PAYMENT', 'Payment', receiptNo, `Received ₹${payAmount} for ${inv.invoice_no}`);
+    await logAudit(req.user.name, 'RECORD_PAYMENT', 'Payment', receiptNo, `Received ₹${payAmount} for ${inv.invoice_no}`, {
+      req, recordId: `RCP-${ins.lastID}`, documentNumber: receiptNo,
+      previousValue: { invoice_paid: inv.amount_paid, invoice_balance: inv.balance, status: inv.status },
+      newValue: { receipt_no: receiptNo, amount: payAmount, invoice_paid: newPaid, invoice_balance: newBalance, status: newStatus }
+    });
 
-    res.status(201).json({ ok: true, receipt_no: receiptNo, new_balance: newBalance, status: newStatus });
+    res.status(201).json({ ok: true, id: ins.lastID, receipt_no: receiptNo, new_balance: newBalance, status: newStatus, rendered_snapshot: snapshot });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
+// Helper: map doc_type text to canonical template key
+function resolveTemplateKeyFromDocType(docType) {
+  const s = String(docType || '').toLowerCase();
+  if (s.includes('cert') || s.includes('completion')) return 'internship_completion';
+  if (s.includes('intern') && s.includes('offer')) return 'internship_offer';
+  if (s.includes('offer')) return 'employee_offer';
+  if (s.includes('experience') || s.includes('relieving')) return 'experience_certificate';
+  return null;
+}
+
 // Documents
-app.get('/api/documents', async (req, res) => {
+app.get('/api/documents', adminControl.authenticateRequest, adminControl.requirePermission('hr_documents', 'view'), async (req, res) => {
   try {
-    const list = await all(`SELECT * FROM documents ORDER BY id DESC`);
+    const scope = req.user.permissions.hr_documents?.scope;
+    let list;
+    if (scope === 'own') {
+      list = await all(`SELECT * FROM documents WHERE LOWER(recipient_name) = LOWER(?) ORDER BY id DESC`, [req.user.name || '']);
+    } else {
+      list = await all(`SELECT * FROM documents ORDER BY id DESC`);
+    }
+    for (const d of list) parseSnapshotField(d);
     res.json(list);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.get('/api/documents/:id', async (req, res) => {
+app.get('/api/documents/:id', adminControl.authenticateRequest, adminControl.requirePermission('hr_documents', 'view'), async (req, res) => {
   try {
     const docId = parseInt(req.params.id, 10);
     const doc = await get(`SELECT * FROM documents WHERE id = ?`, [docId]);
     if (!doc) return res.status(404).json({ error: 'Document not found' });
-    res.json(doc);
+    res.json(parseSnapshotField(doc));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/documents', async (req, res) => {
+app.post('/api/documents', adminControl.authenticateRequest, adminControl.requirePermission('hr_documents', 'create'), async (req, res) => {
   try {
     const {
       doc_type, category, recipient_name, recipient_sub, subject, body,
-      signatory, signatory_title, issue_date, valid_until, status, meta_json, author
+      signatory, signatory_id, signatory_title, issue_date, valid_until, status, meta_json
     } = req.body;
 
     const year = new Date().getFullYear();
     let prefix = 'DOC';
     const typeLower = String(doc_type || '').toLowerCase();
-    if (typeLower.includes('cert')) prefix = 'CERT';
+    if (typeLower.includes('cert') || typeLower.includes('completion')) prefix = 'CERT';
     else if (typeLower.includes('intern') && typeLower.includes('offer')) prefix = 'INT-OFF';
     else if (typeLower.includes('offer')) prefix = 'EMP-OFF';
     else if (typeLower.includes('appoint')) prefix = 'APT';
@@ -1183,11 +1266,41 @@ app.post('/api/documents', async (req, res) => {
     const doc_no = `AG-${prefix}-${year}-${String(seq).padStart(4, '0')}`;
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
+    const templateKey = resolveTemplateKeyFromDocType(doc_type);
+    // Non-financial HR letters strictly exclude banking info
+    const snapshot = await adminControl.buildDocumentSnapshot({
+      templateKey,
+      includeBanking: false,
+      signatoryId: signatory_id,
+      signatoryName: signatory
+    });
+
+    const parsedMeta = typeof meta_json === 'object' && meta_json !== null
+      ? { ...meta_json }
+      : (() => { try { return JSON.parse(meta_json || '{}'); } catch (_) { return {}; } })();
+
+    // Bind verified signatory asset from authorized_signatories
+    if (snapshot.signatory) {
+      parsedMeta.signatory_id = snapshot.signatory.id;
+      parsedMeta.signatory_img = snapshot.signatory.signature_asset;
+      parsedMeta.signatory1_name = snapshot.signatory.full_name;
+      parsedMeta.signatory1_title = snapshot.signatory.designation;
+      parsedMeta.signatory1_img = snapshot.signatory.signature_asset;
+    }
+    if (snapshot.secondary_signatory) {
+      parsedMeta.signatory2_name = snapshot.secondary_signatory.full_name;
+      parsedMeta.signatory2_title = snapshot.secondary_signatory.designation;
+      parsedMeta.signatory2_img = snapshot.secondary_signatory.signature_asset;
+    }
+
+    const finalSignatory = snapshot.signatory?.full_name || signatory || 'SAIVIGNESH R V';
+    const finalSigTitle = snapshot.signatory?.designation || signatory_title || 'FOUNDER & CEO';
+
     const result = await run(`
       INSERT INTO documents (
         doc_no, doc_type, category, recipient_name, recipient_sub, subject,
-        body, signatory, signatory_title, issue_date, valid_until, status, meta_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        body, signatory, signatory_title, issue_date, valid_until, status, meta_json, rendered_snapshot_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       doc_no,
       doc_type || 'Official Letter',
@@ -1196,29 +1309,35 @@ app.post('/api/documents', async (req, res) => {
       recipient_sub || '',
       subject || `${doc_type || 'Official Document'} - ${recipient_name || ''}`,
       body || '',
-      signatory || 'SAIVIGNESH R V',
-      signatory_title || 'FOUNDER & CEO',
+      finalSignatory,
+      finalSigTitle,
       issue_date || now.substring(0, 10),
       valid_until || '-',
       status || 'Issued',
-      typeof meta_json === 'object' ? JSON.stringify(meta_json) : (meta_json || '{}'),
+      JSON.stringify(parsedMeta),
+      JSON.stringify(snapshot),
       now
     ]);
 
-    await logAudit(author || 'Director / Admin', 'ISSUE_DOCUMENT', 'Document', doc_no, `Generated ${doc_type} for ${recipient_name}`);
-    res.status(201).json({ ok: true, id: result.lastID, doc_no });
+    await logAudit(req.user.name, 'ISSUE_DOCUMENT', 'Document', doc_no, `Generated ${doc_type} for ${recipient_name} (Template v${snapshot.template_version})`, {
+      req, recordId: `DOC-${result.lastID}`, documentNumber: doc_no,
+      newValue: { doc_no, doc_type, recipient_name, signatory: finalSignatory, template_version: snapshot.template_version }
+    });
+    res.status(201).json({ ok: true, id: result.lastID, doc_no, rendered_snapshot: snapshot });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/documents/:id', async (req, res) => {
+app.delete('/api/documents/:id', adminControl.authenticateRequest, adminControl.requirePermission('hr_documents', 'delete'), async (req, res) => {
   try {
     const docId = parseInt(req.params.id, 10);
-    const doc = await get(`SELECT doc_no, recipient_name FROM documents WHERE id = ?`, [docId]);
+    const doc = await get(`SELECT doc_no, doc_type, recipient_name FROM documents WHERE id = ?`, [docId]);
     await run(`DELETE FROM documents WHERE id = ?`, [docId]);
     if (doc) {
-      await logAudit('Admin', 'DELETE_DOCUMENT', 'Document', doc.doc_no, `Deleted document issued to ${doc.recipient_name}`);
+      await logAudit(req.user.name, 'DELETE_DOCUMENT', 'Document', doc.doc_no, `Deleted document issued to ${doc.recipient_name}`, {
+        req, recordId: `DOC-${docId}`, documentNumber: doc.doc_no, previousValue: doc
+      });
     }
     res.json({ ok: true });
   } catch (err) {
@@ -1227,7 +1346,7 @@ app.delete('/api/documents/:id', async (req, res) => {
 });
 
 // Approvals
-app.get('/api/approvals', async (req, res) => {
+app.get('/api/approvals', adminControl.authenticateRequest, async (req, res) => {
   try {
     const list = await all(`SELECT * FROM approvals ORDER BY id DESC`);
     res.json(list);
@@ -1236,26 +1355,38 @@ app.get('/api/approvals', async (req, res) => {
   }
 });
 
-app.post('/api/approvals', async (req, res) => {
+app.post('/api/approvals', adminControl.authenticateRequest, async (req, res) => {
   try {
-    const { entity_type, entity_id, decision, approver_name, comments } = req.body;
+    const { entity_type, entity_id, decision, comments } = req.body;
+    const permModule = entity_type === 'quotation' ? 'quotations_invoices' : 'hr_documents';
+    if (!adminControl.hasPermission(req.user.permissions, permModule, 'approve')) {
+      return res.status(403).json({ ok: false, error: `Your role (${req.user.role}) is not authorized to approve ${entity_type} records.` });
+    }
+
     let refNo = `${entity_type.toUpperCase()}-${entity_id}`;
+    let prevStatus = 'Pending Approval';
 
     if (entity_type === 'quotation') {
+      const q = await get(`SELECT quote_no, status FROM quotations WHERE id = ?`, [entity_id]);
+      if (q) {
+        refNo = q.quote_no;
+        prevStatus = q.status;
+      }
       const newStatus = decision === 'Approved' ? 'Approved' : 'Rejected';
       await run(`UPDATE quotations SET status = ? WHERE id = ?`, [newStatus, entity_id]);
-      const q = await get(`SELECT quote_no FROM quotations WHERE id = ?`, [entity_id]);
-      if (q) refNo = q.quote_no;
     }
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
     await run(
       `INSERT INTO approvals (entity_type, entity_id, ref_no, approver_name, approver_role, decision, comments, decided_at)
-       VALUES (?, ?, ?, ?, 'Director / Approver', ?, ?, ?)`,
-      [entity_type, entity_id, refNo, approver_name || 'Director', decision, comments || '', now]
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [entity_type, entity_id, refNo, req.user.name, req.user.role, decision, comments || '', now]
     );
 
-    await logAudit(approver_name || 'Director', `${decision.toUpperCase()}_${entity_type.toUpperCase()}`, entity_type, refNo, comments || '');
+    await logAudit(req.user.name, `${decision.toUpperCase()}_${entity_type.toUpperCase()}`, entity_type, refNo, comments || `${decision} ${refNo}`, {
+      req, recordId: `${entity_type.toUpperCase()}-${entity_id}`, documentNumber: refNo,
+      previousValue: { status: prevStatus }, newValue: { status: decision }
+    });
     res.json({ ok: true, decision, ref_no: refNo });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1263,7 +1394,7 @@ app.post('/api/approvals', async (req, res) => {
 });
 
 // Email Logs
-app.get('/api/email-logs', async (req, res) => {
+app.get('/api/email-logs', adminControl.authenticateRequest, async (req, res) => {
   try {
     const list = await all(`SELECT * FROM email_logs ORDER BY id DESC`);
     res.json(list);
@@ -1272,7 +1403,7 @@ app.get('/api/email-logs', async (req, res) => {
   }
 });
 
-app.post('/api/send-email', async (req, res) => {
+app.post('/api/send-email', adminControl.authenticateRequest, async (req, res) => {
   try {
     const { recipient, subject, doc_ref, doc_type } = req.body;
     const msgId = `msg_${Date.now()}_${String(doc_ref || 'doc').replace(/[^a-zA-Z0-9]/g, '')}`;
@@ -1284,83 +1415,17 @@ app.post('/api/send-email', async (req, res) => {
       [recipient, subject, doc_ref || '-', doc_type || 'Official Document', msgId, now]
     );
 
-    await logAudit('Email Service', 'DISPATCH_EMAIL', 'Email', msgId, `Delivered PDF to ${recipient}`);
+    await logAudit(req.user.name, 'DISPATCH_EMAIL', 'Email', doc_ref || msgId, `Delivered ${doc_type || 'Document'} to ${recipient}`, {
+      req, recordId: msgId, documentNumber: doc_ref || msgId, newValue: { recipient, subject, doc_ref, doc_type }
+    });
     res.json({ ok: true, status: 'Delivered', message_id: msgId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Audit Logs
-app.get('/api/audit-logs', async (req, res) => {
-  try {
-    const list = await all(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 60`);
-    res.json(list);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Settings & Signatories
-app.get('/api/settings', async (req, res) => {
-  try {
-    let settings = await get(`SELECT * FROM company_settings WHERE id = 1`);
-    if (!settings) {
-      settings = {
-        company_name: 'AgriGuardian Private Limited',
-        brand_tagline: "A Farmer's Product — Agricultural Robotics & Operations",
-        udyam_reg: 'U01639TN2026PTC194498',
-        registered_office: 'Jeppiaar Institute, Jeppiaar Nagar, Kunnam, Sriperumbudur, Kanchipuram - 631604, Tamil Nadu',
-        primary_email: 'agriguardians@gmail.com',
-        primary_phone: '+91 8072078836',
-        bank_name: 'Union Bank of India',
-        bank_acc: '520101269970136',
-        bank_ifsc: 'UBIN0912786',
-        bank_branch: 'Chennai Perambur Branch',
-        quote_terms: '1. Fee covers 196 students with materials.\n2. Bi-weekly reports.',
-        offer_terms: 'Internship orientation and technical skills.',
-        cert_text: 'Demonstrated exceptional diligence and technical capability.'
-      };
-    }
-
-    settings.signatories = [
-      { name: 'SAIVIGNESH R V', title: 'Founder & CEO', role: 'Super Admin / Course Director', sig_file: 'sig-saivignesh.png', active: true },
-      { name: 'HARIPRIYA S', title: 'Director & CFO', role: 'Financial Authority', sig_file: 'sig-haripriya.png', active: true },
-      { name: 'SHENGIAN T', title: 'Director & Managing Director', role: 'Executive Authority', sig_file: 'sig-shengian.png', active: true }
-    ];
-
-    res.json(settings);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.put('/api/settings', async (req, res) => {
-  try {
-    const {
-      company_name, brand_tagline, udyam_reg, registered_office, primary_email, primary_phone,
-      bank_name, bank_acc, bank_ifsc, bank_branch, quote_terms, offer_terms, cert_text, author
-    } = req.body;
-
-    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-    await run(`
-      UPDATE company_settings SET
-        company_name=?, brand_tagline=?, udyam_reg=?, registered_office=?,
-        primary_email=?, primary_phone=?, bank_name=?, bank_acc=?, bank_ifsc=?,
-        bank_branch=?, quote_terms=?, offer_terms=?, cert_text=?, updated_at=?
-      WHERE id = 1
-    `, [
-      company_name, brand_tagline, udyam_reg, registered_office, primary_email, primary_phone,
-      bank_name, bank_acc, bank_ifsc, bank_branch, quote_terms, offer_terms, cert_text, now
-    ]);
-
-    await logAudit(author || 'Super Admin', 'UPDATE_SETTINGS', 'Administration', 'AG-CONFIG', 'Updated company profile, banking, and document terms');
-    res.json({ ok: true, message: 'Settings saved successfully' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+// Register all Admin Control API routes (Settings, Banking Reveal, Signatories, Templates, SOPs, Numbering Rules, Roles & Permissions, Append-Only Audit Trail)
+adminControl.registerAdminRoutes();
 
 // Single Page Application Fallback
 app.get('*', (req, res) => {
@@ -1368,14 +1433,18 @@ app.get('*', (req, res) => {
 });
 
 // Start Server
-initDatabase().then(() => {
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log('='.repeat(70));
-    console.log(' AGRIGUARDIAN PRIVATE LIMITED — PRODUCTION SERVER');
-    console.log(` Running live on: http://0.0.0.0:${PORT}`);
-    console.log(` Database: ${DB_PATH}`);
-    console.log('='.repeat(70));
-  });
+const readyPromise = initDatabase().then(() => {
+  if (require.main === module) {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log('='.repeat(70));
+      console.log(' AGRIGUARDIAN PRIVATE LIMITED — PRODUCTION SERVER');
+      console.log(` Running live on: http://0.0.0.0:${PORT}`);
+      console.log(` Database: ${DB_PATH}`);
+      console.log('='.repeat(70));
+    });
+  }
 }).catch(err => {
   console.error('Failed to initialize database:', err);
 });
+
+module.exports = { app, readyPromise, db, numberingEngine, adminControl };

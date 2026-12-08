@@ -78,8 +78,13 @@ const State = {
   invoices: [],
   payments: [],
   documents: [],
-  audits: []
+  audits: [],
+  companySettings: null,
+  signatories: [],
+  templates: []
 };
+window.API = API;
+window.State = State;
 
 // Initialize Theme
 function applyTheme(theme) {
@@ -385,6 +390,7 @@ async function loadSales() {
           <td style="color:${inv.balance > 0 ? 'var(--accent-gold-dark)' : 'var(--primary)'}; font-weight:700;">${formatINR(inv.balance)}</td>
           <td><span class="status-badge ${badgeClass(inv.status)}">${inv.status}</span></td>
           <td>
+            <button class="btn btn-secondary btn-sm" onclick="previewInvoice(${inv.id})">Preview</button>
             ${inv.balance > 0 ? `<button class="btn btn-primary btn-sm" onclick="openRecordPayment(${inv.id}, '${inv.invoice_no}', ${inv.balance})">Record Payment</button>` : '<span class="status-badge paid">Settled</span>'}
           </td>
         </tr>
@@ -396,7 +402,7 @@ async function loadSales() {
   const tbodyPay = $('#table-payments');
   if (tbodyPay) {
     if (State.payments.length === 0) {
-      tbodyPay.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No payment receipts recorded yet.</td></tr>';
+      tbodyPay.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:1.5rem; color:var(--text-muted);">No payment receipts recorded yet.</td></tr>';
     } else {
       tbodyPay.innerHTML = State.payments.map(p => `
         <tr>
@@ -407,6 +413,7 @@ async function loadSales() {
           <td><b>${formatINR(p.amount)}</b></td>
           <td>${p.payment_mode}</td>
           <td style="font-family:var(--font-mono); font-size:0.75rem;">${p.reference_no}</td>
+          <td><button class="btn btn-secondary btn-sm" onclick="previewReceipt(${p.id})">Preview</button></td>
         </tr>
       `).join('');
     }
@@ -519,37 +526,52 @@ async function loadEmails() {
 }
 
 async function loadSettings() {
-  const settings = await API.get('/api/settings');
-  if (settings) {
-    if ($('#set-company-name')) $('#set-company-name').value = settings.company_name || '';
-    if ($('#set-brand-tagline')) $('#set-brand-tagline').value = settings.brand_tagline || '';
-    if ($('#set-udyam-reg')) $('#set-udyam-reg').value = settings.udyam_reg || '';
-    if ($('#set-reg-office')) $('#set-reg-office').value = settings.registered_office || '';
-    if ($('#set-primary-email')) $('#set-primary-email').value = settings.primary_email || '';
-    if ($('#set-primary-phone')) $('#set-primary-phone').value = settings.primary_phone || '';
-    if ($('#set-bank-name')) $('#set-bank-name').value = settings.bank_name || '';
-    if ($('#set-bank-acc')) $('#set-bank-acc').value = settings.bank_acc || '';
-    if ($('#set-bank-ifsc')) $('#set-bank-ifsc').value = settings.bank_ifsc || '';
-    if ($('#set-bank-branch')) $('#set-bank-branch').value = settings.bank_branch || '';
-    if ($('#set-quote-terms')) $('#set-quote-terms').value = settings.quote_terms || '';
-    if ($('#set-offer-terms')) $('#set-offer-terms').value = settings.offer_terms || '';
-    if ($('#set-cert-text')) $('#set-cert-text').value = settings.cert_text || '';
+  if (window.AdminControl && typeof window.AdminControl.loadAdminControlSection === 'function') {
+    await window.AdminControl.loadAdminControlSection();
+    return;
   }
+}
 
-  const audits = await API.get('/api/audit-logs');
-  const tbody = $('#table-settings-audits');
-  if (tbody && audits) {
-    tbody.innerHTML = audits.map(a => `
-      <tr>
-        <td style="font-family:var(--font-mono); font-size:0.75rem;">${a.timestamp}</td>
-        <td><b>${escapeHTML(a.user_name)}</b></td>
-        <td><span class="code-pill">${a.action}</span></td>
-        <td>${escapeHTML(a.entity)}</td>
-        <td><code>${a.entity_ref || '-'}</code></td>
-        <td style="color:var(--text-muted);">${escapeHTML(a.details)}</td>
-      </tr>
-    `).join('');
-  }
+// Resolve company branding, banking (financial docs ONLY), and signatory from immutable snapshot or live settings
+function getDocBrandContext(d, includeBanking = false) {
+  const snap = d?.rendered_snapshot || null;
+  const liveCo = State.companySettings || {};
+  const co = snap?.company || liveCo;
+  const bank = includeBanking ? (snap?.banking || liveCo) : null;
+  const snapSig = snap?.signatory || null;
+  const snapSig2 = snap?.secondary_signatory || null;
+
+  return {
+    company_name: co.company_name || 'AgriGuardian Private Limited',
+    company_logo: co.company_logo || 'logo-shield.png',
+    cin: co.cin || co.udyam_reg || 'U01639TN2026PTC194498',
+    gstin: co.gstin || '',
+    pan: co.pan || '',
+    address: co.registered_office || 'Jeppiaar Institute, Kunnam, Sriperumbudur - 631604, Tamil Nadu',
+    email: co.primary_email || 'agriguardians@gmail.com',
+    phone: co.primary_phone || '+91 8072078836',
+    website: co.website || 'https://agriguardian.in',
+    banking: bank ? {
+      bank_name: bank.bank_name || 'Union Bank of India',
+      bank_account_holder: bank.bank_account_holder || co.company_name || 'AgriGuardian Private Limited',
+      bank_acc: bank.bank_acc || bank.bank_acc_masked || '520101269970136',
+      bank_ifsc: bank.bank_ifsc || 'UBIN0912786',
+      bank_branch: bank.bank_branch || 'Chennai Perambur Branch',
+      bank_account_type: bank.bank_account_type || 'Current Account',
+      bank_upi_id: bank.bank_upi_id || ''
+    } : null,
+    signatory: {
+      full_name: snapSig?.full_name || d?.signatory || 'SAIVIGNESH R V',
+      designation: snapSig?.designation || d?.signatory_title || 'FOUNDER & CEO',
+      signature_asset: snapSig?.signature_asset || d?.signatory_img || 'sig-saivignesh.png'
+    },
+    secondary_signatory: snapSig2 || {
+      full_name: d?.signatory2_name || 'HARIPRIYA S',
+      designation: d?.signatory2_title || 'DIRECTOR (CFO)',
+      signature_asset: d?.signatory2_img || 'sig-haripriya.png'
+    },
+    template: snap?.template || null
+  };
 }
 
 // =========================================================================
@@ -712,18 +734,19 @@ function previewOfficialDoc(templateType) {
 
 // 1. LANDSCAPE METHOD CERTIFICATE GENERATOR (297mm x 210mm)
 function generateLandscapeCertificateHTML(d) {
+  const ctx = getDocBrandContext(d, false);
   const isDual = d.is_dual || Boolean(d.signatory2_name) || (d.signatory && d.signatory.includes('&'));
-  const sig1Img = d.signatory1_img || d.signatory_img || 'sig-saivignesh.png';
-  const sig1Name = d.signatory1_name || (d.signatory && !isDual ? d.signatory : 'SAIVIGNESH R V');
-  const sig1Title = d.signatory1_title || (d.signatory_title && !isDual ? d.signatory_title : 'FOUNDER & CEO');
+  const sig1Img = d.rendered_snapshot ? ctx.signatory.signature_asset : (d.signatory1_img || d.signatory_img || ctx.signatory.signature_asset);
+  const sig1Name = d.rendered_snapshot ? ctx.signatory.full_name : (d.signatory1_name || (d.signatory && !isDual ? d.signatory : ctx.signatory.full_name));
+  const sig1Title = d.rendered_snapshot ? ctx.signatory.designation : (d.signatory1_title || (d.signatory_title && !isDual ? d.signatory_title : ctx.signatory.designation));
   
-  const sig2Img = d.signatory2_img || 'sig-haripriya.png';
-  const sig2Name = d.signatory2_name || 'HARIPRIYA S';
-  const sig2Title = d.signatory2_title || 'DIRECTOR (CFO)';
+  const sig2Img = d.rendered_snapshot ? ctx.secondary_signatory.signature_asset : (d.signatory2_img || ctx.secondary_signatory.signature_asset);
+  const sig2Name = d.rendered_snapshot ? ctx.secondary_signatory.full_name : (d.signatory2_name || ctx.secondary_signatory.full_name);
+  const sig2Title = d.rendered_snapshot ? ctx.secondary_signatory.designation : (d.signatory2_title || ctx.secondary_signatory.designation);
 
   const narrativeText = d.body ? escapeHTML(d.body).replace(/\n/g, '<br>') : `
     has successfully completed an intensive technical internship in <b>${escapeHTML(d.domain || 'Applied Robotics & Machine Learning')}</b> at 
-    <b>AgriGuardian Private Limited</b> from <b>${d.start_date || '1st December 2025'}</b> to <b>${d.end_date || '15th December 2025'}</b>.
+    <b>${escapeHTML(ctx.company_name)}</b> from <b>${d.start_date || '1st December 2025'}</b> to <b>${d.end_date || '15th December 2025'}</b>.
     During this tenure, the candidate demonstrated exceptional diligence, professional integrity, 
     and technical capability in applied agricultural robotics and machine learning methodologies.
   `;
@@ -736,10 +759,10 @@ function generateLandscapeCertificateHTML(d) {
           <!-- TOP BAR -->
           <div class="cert-landscape-top">
             <div class="brand-left">
-              <img src="logo-shield.png" class="crest" alt="AgriGuardian Crest">
+              <img src="${escapeHTML(ctx.company_logo)}" class="crest" alt="Company Crest">
               <div>
-                <h2>AGRIGUARDIAN PRIVATE LIMITED</h2>
-                <span class="reg">CIN: U01639TN2026PTC194498 • SRI PERUMBUDUR, TAMIL NADU</span>
+                <h2>${escapeHTML(ctx.company_name.toUpperCase())}</h2>
+                <span class="reg">CIN: ${escapeHTML(ctx.cin)} • ${escapeHTML(ctx.address.split(',').slice(-2).join(',').trim() || 'TAMIL NADU')}</span>
               </div>
             </div>
 
@@ -767,7 +790,7 @@ function generateLandscapeCertificateHTML(d) {
           <div class="cert-landscape-signatures">
             <!-- Left Signatory -->
             <div class="cert-signatory-col">
-              <img src="${sig1Img}" class="signature-img" alt="Signature of ${escapeHTML(sig1Name)}">
+              <img src="${escapeHTML(sig1Img)}" class="signature-img" alt="Signature of ${escapeHTML(sig1Name)}">
               <div class="sig-rule">
                 <b>${escapeHTML(sig1Name)}</b><br>
                 <span style="color:#64748b; font-size:7.5pt;">${escapeHTML(sig1Title)}</span>
@@ -776,7 +799,7 @@ function generateLandscapeCertificateHTML(d) {
 
             <!-- Center Seal & Serial -->
             <div class="cert-seal-col">
-              <img src="logo-seal.png" alt="Official AgriGuardian Seal">
+              <img src="logo-seal.png" alt="Official Corporate Seal">
               <span class="cert-serial-tag">${d.cert_no || d.doc_no || 'AG-CERT-2026-0001'}</span>
               <span style="font-size:6.5pt; color:#64748b;">Issued: ${d.issue_date || '2026-10-26'}</span>
             </div>
@@ -784,7 +807,7 @@ function generateLandscapeCertificateHTML(d) {
             <!-- Right Signatory -->
             <div class="cert-signatory-col">
               ${isDual ? `
-                <img src="${sig2Img}" class="signature-img" alt="Signature of ${escapeHTML(sig2Name)}">
+                <img src="${escapeHTML(sig2Img)}" class="signature-img" alt="Signature of ${escapeHTML(sig2Name)}">
                 <div class="sig-rule">
                   <b>${escapeHTML(sig2Name)}</b><br>
                   <span style="color:#64748b; font-size:7.5pt;">${escapeHTML(sig2Title)}</span>
@@ -792,8 +815,8 @@ function generateLandscapeCertificateHTML(d) {
               ` : `
                 <div style="font-size:7.5pt; color:#64748b; text-align:center; padding-top:28px;">
                   <b>OFFICIAL VERIFICATION</b><br>
-                  verify@agriguardian.in<br>
-                  CIN: U01639TN2026PTC194498
+                  ${escapeHTML(ctx.email)}<br>
+                  CIN: ${escapeHTML(ctx.cin)}
                 </div>
               `}
             </div>
@@ -805,23 +828,27 @@ function generateLandscapeCertificateHTML(d) {
   `;
 }
 
-// 2. SCHOOL QUOTATION SHEET
+// 2. SCHOOL / FARMER QUOTATION SHEET (Financial Doc — includes dynamic Banking Details)
 function generateSchoolQuotationHTML(d) {
+  const ctx = getDocBrandContext(d, true);
+  const termsText = d.commercial_terms || ctx.template?.terms_and_conditions || '1. Fee covers full student cohort for the program duration with all materials.\n2. Student attendance and performance tracking shared bi-weekly.';
+  const bank = ctx.banking;
+
   return `
     <div class="a4-document-sheet">
       <div class="quote-top-header">
         <div class="quote-brand">
-          <img src="logo-shield.png" alt="Agriguardian Logo" style="height:55px;">
+          <img src="${escapeHTML(ctx.company_logo)}" alt="Company Logo" style="height:55px;">
         </div>
         <div>
           <div style="font-size:7.5pt; text-transform:uppercase; color:#1e3a8a; text-align:right; font-weight:700;">
-            JEPPIAAR INSTITUTE, JEPPIAR NAGAR,<br>
-            KUNNAM, SRIPERUMBUDUR,<br>
-            KANCHIPURAM - 631604<br>
-            +91 8072078836
+            ${escapeHTML(ctx.company_name)}<br>
+            ${escapeHTML(ctx.address)}<br>
+            CIN: ${escapeHTML(ctx.cin)}${ctx.gstin ? ` | GSTIN: ${escapeHTML(ctx.gstin)}` : ''}<br>
+            ${escapeHTML(ctx.phone)}
           </div>
           <div class="quote-title-block">
-            <h1 style="margin-top:6px;">QUOTATION</h1>
+            <h1 style="margin-top:6px;">${d.category === 'Farmer' ? 'AGRITECH QUOTATION' : 'QUOTATION'}</h1>
           </div>
         </div>
       </div>
@@ -833,45 +860,45 @@ function generateSchoolQuotationHTML(d) {
           <h4>PREPARED FOR (CLIENT)</h4>
           <b>To: ${escapeHTML(d.client_name)}</b><br>
           <span style="white-space:pre-line;">${escapeHTML(d.client_address)}</span><br>
-          <b>Target Cohort:</b> ${escapeHTML(d.target_cohort)}
+          <b>Target Scope:</b> ${escapeHTML(d.target_cohort)}
         </div>
         <div class="quote-meta-box">
-          <h4>Quotation No: ${d.quote_no}</h4>
-          <p style="margin-top:4px;"><b>Date:</b> ${d.date}</p>
-          <p><b>Valid Until:</b> ${d.valid_until}</p>
+          <h4>Quotation No: ${escapeHTML(d.quote_no)}</h4>
+          <p style="margin-top:4px;"><b>Date:</b> ${escapeHTML(d.date)}</p>
+          <p><b>Valid Until:</b> ${escapeHTML(d.valid_until)}</p>
           <div style="margin-top:10px; padding-top:6px; border-top:1px solid #1e3a8a;">
-            <b style="color:#1e3a8a;">TRAINING PROVIDER</b><br>
-            Agriguardian Private Limited<br>
-            Email: agriguardians@gmail.com | +91 8072078836
+            <b style="color:#1e3a8a;">SERVICE PROVIDER</b><br>
+            ${escapeHTML(ctx.company_name)}<br>
+            Email: ${escapeHTML(ctx.email)} | ${escapeHTML(ctx.phone)}
           </div>
         </div>
       </div>
 
       <div class="quote-kpi-bar">
         <div class="quote-kpi-col">
-          <span>TOTAL STUDENTS</span>
+          <span>TOTAL STUDENTS / UNITS</span>
           <strong>${d.total_students}</strong>
         </div>
         <div class="quote-kpi-col">
-          <span>COURSE DURATION</span>
-          <strong>${d.course_duration}</strong>
+          <span>DURATION / TIMELINE</span>
+          <strong>${escapeHTML(d.course_duration)}</strong>
         </div>
         <div class="quote-kpi-col">
-          <span>FEE PER STUDENT</span>
+          <span>UNIT RATE</span>
           <strong>₹${d.fee_per_student}</strong>
         </div>
         <div class="quote-kpi-col">
           <span>TOTAL QUOTATION VALUE</span>
-          <strong>₹${d.total_amount.toLocaleString('en-IN')}</strong>
+          <strong>₹${Number(d.total_amount || 0).toLocaleString('en-IN')}</strong>
         </div>
       </div>
 
       <table class="quote-table">
         <thead>
           <tr>
-            <th>Grade / Class Cohort</th>
-            <th>Student Strength</th>
-            <th>Course Fee / Student (₹)</th>
+            <th>Grade / Item Description</th>
+            <th>Qty / Strength</th>
+            <th>Unit Rate (₹)</th>
             <th>Total Amount (₹)</th>
             <th>Remarks / Status</th>
           </tr>
@@ -882,7 +909,7 @@ function generateSchoolQuotationHTML(d) {
               <td><b>${escapeHTML(c.grade)}</b></td>
               <td>${c.strength}</td>
               <td>₹${c.fee}</td>
-              <td>₹${c.total.toLocaleString('en-IN')}</td>
+              <td>₹${Number(c.total || 0).toLocaleString('en-IN')}</td>
               <td>${escapeHTML(c.remarks || 'Confirmed Enrollment')}</td>
             </tr>
           `).join('')}
@@ -890,14 +917,14 @@ function generateSchoolQuotationHTML(d) {
             <td>Total Quotation Value</td>
             <td>${d.total_students}</td>
             <td>–</td>
-            <td>₹${d.total_amount.toLocaleString('en-IN')}</td>
-            <td>100% Student Coverage</td>
+            <td>₹${Number(d.total_amount || 0).toLocaleString('en-IN')}</td>
+            <td>100% Coverage</td>
           </tr>
         </tbody>
       </table>
 
       <h4 style="font-size:8.5pt; text-transform:uppercase; color:#1e3a8a; margin-bottom:4px; font-weight:700;">
-        PROPOSED PAYMENT MILESTONES (3-MONTH SCHEDULE)
+        PROPOSED PAYMENT MILESTONES
       </h4>
       <table class="quote-table">
         <thead>
@@ -906,7 +933,7 @@ function generateSchoolQuotationHTML(d) {
             <th>Share (%)</th>
             <th>Due Timeline</th>
             <th>Milestone Amount (₹)</th>
-            <th>Scope & Deliverables Covered</th>
+            <th>Scope &amp; Deliverables Covered</th>
           </tr>
         </thead>
         <tbody>
@@ -922,36 +949,36 @@ function generateSchoolQuotationHTML(d) {
           <tr class="total-row">
             <td>Total Payment Commitment</td>
             <td>100%</td>
-            <td>3 Months Total</td>
-            <td>₹${d.total_amount.toLocaleString('en-IN')}</td>
-            <td>Complete 196 students skill certification program</td>
+            <td>Full Schedule</td>
+            <td>₹${Number(d.total_amount || 0).toLocaleString('en-IN')}</td>
+            <td>Complete deliverables coverage</td>
           </tr>
         </tbody>
       </table>
 
       <div class="quote-bottom-grid">
         <div class="quote-bottom-box border-right">
-          <b style="color:#1e3a8a;">COMMERCIAL TERMS & INCLUSIONS</b>
-          <p style="margin-top:4px;">1. Fee covers 196 students for full 3-month duration with all materials.</p>
-          <p>2. Student attendance and performance tracking shared bi-weekly with school.</p>
+          <b style="color:#1e3a8a;">COMMERCIAL TERMS &amp; INCLUSIONS</b>
+          <p style="margin-top:4px; white-space:pre-line;">${escapeHTML(termsText)}</p>
         </div>
         <div class="quote-bottom-box">
-          <b style="color:#1e3a8a;">BANK & REMITTANCE DETAILS</b>
-          <p style="margin-top:4px;">Bank Name: Union Bank of India | A/c no: 520101269970136</p>
-          <p>IFSC Code: UBIN0912786 | Branch: Chennai Perambur Branch</p>
+          <b style="color:#1e3a8a;">BANK &amp; REMITTANCE DETAILS</b>
+          <p style="margin-top:4px;">Account Holder: ${escapeHTML(bank.bank_account_holder)}</p>
+          <p>Bank Name: ${escapeHTML(bank.bank_name)} | A/c no: ${escapeHTML(bank.bank_acc)}</p>
+          <p>IFSC Code: ${escapeHTML(bank.bank_ifsc)} | Branch: ${escapeHTML(bank.bank_branch)}${bank.bank_upi_id ? ` | UPI: ${escapeHTML(bank.bank_upi_id)}` : ''}</p>
         </div>
       </div>
 
       <div class="quote-signatures">
         <div class="sig-box">
           ACCEPTED BY:<br>
-          <b style="font-size:9pt;">(School Principal / Management)</b>
+          <b style="font-size:9pt;">(Client Authorized Representative)</b>
         </div>
         <div class="sig-box">
-          <img src="sig-saivignesh.png" class="signature-img" style="height:44px;" alt="Signature of Saivignesh R V">
+          <img src="${escapeHTML(ctx.signatory.signature_asset)}" class="signature-img" style="height:44px;" alt="Signature of ${escapeHTML(ctx.signatory.full_name)}">
           <div style="border-top:1px dashed #64748b; margin-top:2px; padding-top:4px;">
             AUTHORIZED BY:<br>
-            <b style="font-size:9pt;">SAIVIGNESH R V (Course Director)</b>
+            <b style="font-size:9pt;">${escapeHTML(ctx.signatory.full_name)} (${escapeHTML(ctx.signatory.designation)})</b>
           </div>
         </div>
       </div>
@@ -959,15 +986,16 @@ function generateSchoolQuotationHTML(d) {
   `;
 }
 
-// 3. INTERNSHIP OFFER LETTER REPLICA
+// 3. INTERNSHIP OFFER LETTER REPLICA (Non-Financial — NO banking details)
 function generateInternOfferLetterHTML(d) {
-  const sigImg = d.signatory_img || (d.signatory && d.signatory.includes('HARIPRIYA') ? 'sig-haripriya.png' : (d.signatory && d.signatory.includes('SHENGIAN') ? 'sig-shengian.png' : 'sig-saivignesh.png'));
+  const ctx = getDocBrandContext(d, false);
+  const sigImg = d.rendered_snapshot ? ctx.signatory.signature_asset : (d.signatory_img || ctx.signatory.signature_asset);
+  const sigName = d.rendered_snapshot ? ctx.signatory.full_name : (d.signatory || ctx.signatory.full_name);
+  const sigTitle = d.rendered_snapshot ? ctx.signatory.designation : (d.signatory_title || ctx.signatory.designation);
   const bodyHTML = d.body ? d.body.split('\n\n').map(p => `<p>${escapeHTML(p).replace(/\n/g, '<br>')}</p>`).join('') : `
-    <p><b>Welcome to Agriguardian,</b></p>
-    <p>Congratulations! We are delighted to make you an offer as <b>${escapeHTML(d.domain || d.designation || 'Machine Learning')}</b>. Internship offer letter is to confirm your selection <b>${escapeHTML(d.domain || d.designation || 'Machine Learning')} Internship</b> at <b>Agriguardian</b> and welcome you for the same effective from <b>${d.start_date || '1st December 2025'}</b> to <b>${d.end_date || '15th December 2025'}</b>. Hope you will be doing well. This Internship is observed by Agriguardian as being a learning opportunity for you.</p>
-    
-    <p>Your internship will embrace orientation and give emphasis on learning new skills with a deeper understanding of concepts through hands-on application of the knowledge you gained as an intern. You will acknowledge your obligation to perform all work allocated to you to the best of your ability within lawful and reasonable direction given to you. We look forward to a worthwhile and fruitful association which will make you Equipped for future projects.</p>
-    
+    <p><b>Welcome to ${escapeHTML(ctx.company_name)},</b></p>
+    <p>Congratulations! We are delighted to make you an offer as <b>${escapeHTML(d.domain || d.designation || 'Machine Learning')}</b>. This Internship offer letter confirms your selection for the <b>${escapeHTML(d.domain || d.designation || 'Machine Learning')} Internship</b> at <b>${escapeHTML(ctx.company_name)}</b> effective from <b>${d.start_date || '1st December 2025'}</b> to <b>${d.end_date || '15th December 2025'}</b>.</p>
+    <p>Your internship will embrace orientation and give emphasis on learning new skills with a deeper understanding of concepts through hands-on application. We look forward to a worthwhile and fruitful association.</p>
     <p>Wishing you the most enjoyable and truly meaningful internship program experience.</p>
   `;
 
@@ -976,9 +1004,9 @@ function generateInternOfferLetterHTML(d) {
       <div class="letter-top-art"></div>
       
       <div class="letter-header">
-        <img src="logo-shield.png" class="shield" alt="Shield Logo">
-        <h2>AGRIGUARDIAN</h2>
-        <span class="udhyam">CIN: U01639TN2026PTC194498</span>
+        <img src="${escapeHTML(ctx.company_logo)}" class="shield" alt="Company Logo">
+        <h2>${escapeHTML(ctx.company_name.toUpperCase())}</h2>
+        <span class="udhyam">CIN: ${escapeHTML(ctx.cin)}</span>
       </div>
 
       <div class="letter-doc-title">INTERNSHIP OFFER LETTER</div>
@@ -1002,10 +1030,10 @@ function generateInternOfferLetterHTML(d) {
       <div style="margin-top:20px; font-size:9.5pt;">
         <p>Sincerely,</p>
         <div style="margin:6px 0;">
-          <img src="${sigImg}" class="signature-img" style="height:50px; margin-left:0;" alt="Signature of ${escapeHTML(d.signatory || 'SAIVIGNESH R V')}">
+          <img src="${escapeHTML(sigImg)}" class="signature-img" style="height:50px; margin-left:0;" alt="Signature of ${escapeHTML(sigName)}">
         </div>
-        <b>${escapeHTML(d.signatory || 'SAIVIGNESH R V')}</b><br>
-        <span style="font-size:8pt; color:#4b5563;">${escapeHTML(d.signatory_title || 'FOUNDER & CEO')}</span>
+        <b>${escapeHTML(sigName)}</b><br>
+        <span style="font-size:8pt; color:#4b5563;">${escapeHTML(sigTitle)}</span>
       </div>
 
       <div class="letter-footer-stamps">
@@ -1015,82 +1043,54 @@ function generateInternOfferLetterHTML(d) {
         <div style="text-align:center;">
           <span style="font-size:7pt; color:#6b7280; display:block; font-weight:700;">GOVERNMENT OF INDIA</span>
           <b style="font-size:14pt; letter-spacing:0.1em; color:#1e3a8a;">MSME</b><br>
-          <span style="font-size:6.5pt; color:#6b7280;">MINISTRY OF MICRO, SMALL & MEDIUM ENTERPRISES</span>
+          <span style="font-size:6.5pt; color:#6b7280;">MINISTRY OF MICRO, SMALL &amp; MEDIUM ENTERPRISES</span>
         </div>
         <div style="font-size:8pt; color:#4b5563; text-align:right;">
-          📞 8072078836<br>
-          ✉️ agriguardians@gmail.com
+          📞 ${escapeHTML(ctx.phone)}<br>
+          ✉️ ${escapeHTML(ctx.email)}
         </div>
       </div>
     </div>
   `;
 }
 
-// 4. EMPLOYEE OFFER LETTER
+// 4. EMPLOYEE OFFER LETTER (Non-Financial — NO banking details)
 function generateEmployeeOfferLetterHTML(d) {
-  const sigImg = d.signatory_img || (d.signatory && d.signatory.includes('HARIPRIYA') ? 'sig-haripriya.png' : (d.signatory && d.signatory.includes('SHENGIAN') ? 'sig-shengian.png' : 'sig-saivignesh.png'));
+  const ctx = getDocBrandContext(d, false);
+  const sigImg = d.rendered_snapshot ? ctx.signatory.signature_asset : (d.signatory_img || ctx.signatory.signature_asset);
+  const sigName = d.rendered_snapshot ? ctx.signatory.full_name : (d.signatory || ctx.signatory.full_name);
+  const sigTitle = d.rendered_snapshot ? ctx.signatory.designation : (d.signatory_title || ctx.signatory.designation);
   const bodyHTML = d.body ? d.body.split('\n\n').map(p => `<p>${escapeHTML(p).replace(/\n/g, '<br>')}</p>`).join('') : `
     <p>Dear <b>${escapeHTML(d.recipient_name)}</b>,</p>
-    <p>On behalf of <b>AgriGuardian Private Limited</b>, we are thrilled to offer you the full-time position of <b>${escapeHTML(d.designation || 'Specialist')}</b> in the <b>${escapeHTML(d.department || 'Engineering')}</b> Department. Your technical expertise, problem-solving mindset, and passion for deep-tech agrarian innovation impressed our interview panel, and we believe you will play a vital role in our journey.</p>
-    
-    <div class="doc-clause-title">1. Remuneration & CTC Structure</div>
-    <p>Your annual Cost to Company (CTC) will be <b>${escapeHTML(d.compensation || '₹4,20,000 per annum')}</b>, payable in 12 equal monthly installments, subject to statutory deductions (PF, Professional Tax) as per applicable labor laws.</p>
-
-    <table class="doc-table-annexure">
-      <thead>
-        <tr><th>Salary Component</th><th>Monthly Entitlement (₹)</th><th>Annual Equivalent (₹)</th></tr>
-      </thead>
-      <tbody>
-        <tr><td>Basic Pay (50%)</td><td>Calculated Pro-rata</td><td>Calculated Pro-rata</td></tr>
-        <tr><td>House Rent Allowance (HRA - 20%)</td><td>Calculated Pro-rata</td><td>Calculated Pro-rata</td></tr>
-        <tr><td>Special Allowance & Tech Incentives</td><td>Calculated Pro-rata</td><td>Calculated Pro-rata</td></tr>
-        <tr style="font-weight:700; background:#f8fafc;"><td>Total Gross Remuneration</td><td colspan="2">${escapeHTML(d.compensation || 'Competitive Executive Grade')}</td></tr>
-      </tbody>
-    </table>
-
-    <div class="doc-clause-title">2. Joining Date & Probation Period</div>
-    <p>Your employment will commence on <b>${d.start_date || 'immediate joining'}</b>. You will undergo an initial probationary review of <b>3 months</b> from your commencement date, during which your technical execution and culture alignment will be evaluated. Upon satisfactory completion, your confirmation will be officially notified.</p>
-
-    <div class="doc-clause-title">3. Place of Work & Working Hours</div>
-    <p>Your primary workplace will be at the AgriGuardian Technical Campus / R&D Hub, Kunnam, Sriperumbudur, Tamil Nadu – 631604. Standard business hours are Monday through Saturday, 9:00 AM to 5:30 PM, with reasonable flex-time for field testing.</p>
-
-    <div class="doc-clause-title">4. Intellectual Property & Confidentiality</div>
-    <p>All software architectures, robot designs, computer vision models, hardware schematics, and client databases developed during your employment are the exclusive proprietary property of AgriGuardian Private Limited. You shall maintain strict confidentiality during and post-tenure.</p>
-
-    <div class="doc-clause-title">5. Notice Period</div>
-    <p>Either party may terminate the employment relationship by providing 30 days written notice during probation, and 60 days following confirmation, or payment of gross salary in lieu thereof.</p>
+    <p>On behalf of <b>${escapeHTML(ctx.company_name)}</b>, we are pleased to offer you the full-time position of <b>${escapeHTML(d.designation || 'Specialist')}</b> in the <b>${escapeHTML(d.department || 'Engineering')}</b> Department.</p>
+    <div class="doc-clause-title">1. Remuneration &amp; CTC Structure</div>
+    <p>Your annual Cost to Company (CTC) will be <b>${escapeHTML(d.compensation || '₹4,20,000 per annum')}</b>, payable in 12 equal monthly installments, subject to statutory deductions as per applicable laws.</p>
+    <div class="doc-clause-title">2. Joining Date &amp; Probation Period</div>
+    <p>Your employment will commence on <b>${d.start_date || 'immediate joining'}</b> with an initial probationary period of <b>3 months</b>.</p>
   `;
 
   return `
     <div class="a4-document-sheet">
-      <!-- HEADER -->
       <div class="doc-letterhead-top">
         <div class="doc-letterhead-left">
-          <img src="logo-shield.png" class="logo" alt="AgriGuardian Logo">
+          <img src="${escapeHTML(ctx.company_logo)}" class="logo" alt="Company Logo">
           <div>
-            <h2>AGRIGUARDIAN PRIVATE LIMITED</h2>
-            <span class="cin">CIN: U01639TN2026PTC194498 • SRI PERUMBUDUR, TAMIL NADU</span>
+            <h2>${escapeHTML(ctx.company_name.toUpperCase())}</h2>
+            <span class="cin">CIN: ${escapeHTML(ctx.cin)}${ctx.gstin ? ` • GSTIN: ${escapeHTML(ctx.gstin)}` : ''}</span>
           </div>
         </div>
         <div class="doc-letterhead-right">
-          <b>CAMPUS & R&D HUB:</b><br>
-          JEPPIAAR INSTITUTE, KUNNAM,<br>
-          SRIPERUMBUDUR – 631604, TN.<br>
-          📞 +91 8072078836 | ✉️ agriguardians@gmail.com
+          <b>REGISTERED OFFICE:</b><br>
+          ${escapeHTML(ctx.address)}<br>
+          📞 ${escapeHTML(ctx.phone)} | ✉️ ${escapeHTML(ctx.email)}
         </div>
       </div>
 
-      <!-- META -->
       <div class="doc-meta-bar">
-        <div>
-          <b>REF:</b> <span class="code-pill">${d.doc_no || 'AG-EMP-OFF-2026-DRAFT'}</span>
-        </div>
-        <div>
-          <b>DATE OF ISSUE:</b> ${d.issue_date || new Date().toISOString().substring(0, 10)}
-        </div>
+        <div><b>REF:</b> <span class="code-pill">${d.doc_no || 'AG-EMP-OFF-2026-DRAFT'}</span></div>
+        <div><b>DATE OF ISSUE:</b> ${d.issue_date || new Date().toISOString().substring(0, 10)}</div>
       </div>
 
-      <!-- RECIPIENT -->
       <div style="margin-bottom:14px; font-size:9.5pt;">
         <b>TO:</b><br>
         <b style="font-size:11.5pt; color:var(--primary);">${escapeHTML(d.recipient_name)}</b><br>
@@ -1098,23 +1098,20 @@ function generateEmployeeOfferLetterHTML(d) {
         <b>Designation:</b> ${escapeHTML(d.designation || 'Team Member')} | <b>Department:</b> ${escapeHTML(d.department || 'Engineering')}
       </div>
 
-      <!-- SUBJECT -->
       <div class="doc-subject-bar">
         SUBJECT: ${escapeHTML(d.subject || `FORMAL OFFER OF EMPLOYMENT — ${d.designation || ''}`)}
       </div>
 
-      <!-- BODY CONTENT -->
       <div class="letter-body" style="font-size:9pt; line-height:1.5;">
         ${bodyHTML}
       </div>
 
-      <!-- SIGNATURE BLOCK -->
       <div class="doc-signatures-wrap">
         <div class="doc-sig-block">
-          <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">FOR AGRIGUARDIAN PRIVATE LIMITED:</span>
-          <img src="${sigImg}" class="sig-img" alt="Authorized Signature">
-          <b>${escapeHTML(d.signatory || 'SAIVIGNESH R V')}</b>
-          <span style="font-size:7.5pt; color:#64748b;">${escapeHTML(d.signatory_title || 'FOUNDER & CEO')}</span>
+          <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">FOR ${escapeHTML(ctx.company_name.toUpperCase())}:</span>
+          <img src="${escapeHTML(sigImg)}" class="sig-img" alt="Authorized Signature">
+          <b>${escapeHTML(sigName)}</b>
+          <span style="font-size:7.5pt; color:#64748b;">${escapeHTML(sigTitle)}</span>
         </div>
 
         <div style="text-align:center;">
@@ -1125,14 +1122,13 @@ function generateEmployeeOfferLetterHTML(d) {
           <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">CANDIDATE ACCEPTANCE:</span>
           <div style="height:44px; width:140px; border-bottom:1px dashed #64748b; margin-bottom:4px;"></div>
           <b>${escapeHTML(d.recipient_name)}</b>
-          <span style="font-size:7.5pt; color:#64748b;">Signature & Date</span>
+          <span style="font-size:7.5pt; color:#64748b;">Signature &amp; Date</span>
         </div>
       </div>
 
-      <!-- ACCEPTANCE SLIP -->
       <div class="doc-acceptance-box">
-        <b style="color:var(--primary);">ACKNOWLEDGEMENT & ACCEPTANCE SLIP:</b><br>
-        I, <b>${escapeHTML(d.recipient_name)}</b>, hereby acknowledge receipt of this employment offer. I confirm my unconditional acceptance of the terms and conditions outlined herein and agree to join duty on <b>${d.start_date || 'the agreed date'}</b>.
+        <b style="color:var(--primary);">ACKNOWLEDGEMENT &amp; ACCEPTANCE SLIP:</b><br>
+        I, <b>${escapeHTML(d.recipient_name)}</b>, hereby acknowledge receipt of this employment offer from <b>${escapeHTML(ctx.company_name)}</b> and agree to join duty on <b>${d.start_date || 'the agreed date'}</b>.
       </div>
     </div>
   `;
@@ -1218,34 +1214,32 @@ function generateAppointmentLetterHTML(d) {
   `;
 }
 
-// 6. EXPERIENCE & RELIEVING LETTER
+// 6. EXPERIENCE & RELIEVING LETTER (Non-Financial — NO banking details)
 function generateExperienceRelievingLetterHTML(d) {
-  const sigImg = d.signatory_img || (d.signatory && d.signatory.includes('HARIPRIYA') ? 'sig-haripriya.png' : (d.signatory && d.signatory.includes('SHENGIAN') ? 'sig-shengian.png' : 'sig-saivignesh.png'));
+  const ctx = getDocBrandContext(d, false);
+  const sigImg = d.rendered_snapshot ? ctx.signatory.signature_asset : (d.signatory_img || ctx.signatory.signature_asset);
+  const sigName = d.rendered_snapshot ? ctx.signatory.full_name : (d.signatory || ctx.signatory.full_name);
+  const sigTitle = d.rendered_snapshot ? ctx.signatory.designation : (d.signatory_title || ctx.signatory.designation);
   const bodyHTML = d.body ? d.body.split('\n\n').map(p => `<p>${escapeHTML(p).replace(/\n/g, '<br>')}</p>`).join('') : `
-    <p>This is to formally certify that <b>${escapeHTML(d.recipient_name)}</b> was an esteemed employee of <b>AgriGuardian Private Limited</b>, serving in the position of <b>${escapeHTML(d.designation || 'Engineer')}</b> in the <b>${escapeHTML(d.department || 'Engineering')}</b> Department from <b>${d.start_date || '–'}</b> to <b>${d.end_date || '–'}</b>.</p>
-    
-    <p>During their tenure with AgriGuardian, ${escapeHTML(d.recipient_name)} exhibited exceptional technical competence, unwavering dedication, and professional ethics. They consistently contributed to key milestones in agricultural automation and displayed commendable team collaboration.</p>
-
-    <p>We further confirm that ${escapeHTML(d.recipient_name)} has been relieved of all official responsibilities and company duties effective from the close of business hours on <b>${d.end_date || d.issue_date}</b>. All company assets, technical repositories, and clearance processes have been settled satisfactorily, and there are no outstanding dues.</p>
-
-    <p>We take this opportunity to thank ${escapeHTML(d.recipient_name)} for their dedicated service to AgriGuardian and wish them immense success in all their future career pursuits and personal endeavors.</p>
+    <p>This is to formally certify that <b>${escapeHTML(d.recipient_name)}</b> was an esteemed employee of <b>${escapeHTML(ctx.company_name)}</b>, serving in the position of <b>${escapeHTML(d.designation || 'Engineer')}</b> in the <b>${escapeHTML(d.department || 'Engineering')}</b> Department from <b>${d.start_date || '–'}</b> to <b>${d.end_date || '–'}</b>.</p>
+    <p>During their tenure with ${escapeHTML(ctx.company_name)}, ${escapeHTML(d.recipient_name)} exhibited exceptional technical competence, dedication, and professional ethics.</p>
+    <p>We further confirm that ${escapeHTML(d.recipient_name)} has been relieved of all official duties effective from <b>${d.end_date || d.issue_date}</b>, with no outstanding dues.</p>
   `;
 
   return `
     <div class="a4-document-sheet">
       <div class="doc-letterhead-top">
         <div class="doc-letterhead-left">
-          <img src="logo-shield.png" class="logo" alt="AgriGuardian Logo">
+          <img src="${escapeHTML(ctx.company_logo)}" class="logo" alt="Company Logo">
           <div>
-            <h2>AGRIGUARDIAN PRIVATE LIMITED</h2>
-            <span class="cin">CIN: U01639TN2026PTC194498 • SRI PERUMBUDUR, TAMIL NADU</span>
+            <h2>${escapeHTML(ctx.company_name.toUpperCase())}</h2>
+            <span class="cin">CIN: ${escapeHTML(ctx.cin)}${ctx.gstin ? ` • GSTIN: ${escapeHTML(ctx.gstin)}` : ''}</span>
           </div>
         </div>
         <div class="doc-letterhead-right">
-          <b>CORPORATE CAMPUS:</b><br>
-          Jeppiaar Institute Campus, Kunnam,<br>
-          Sriperumbudur – 631604, TN.<br>
-          📞 +91 8072078836 | ✉️ agriguardians@gmail.com
+          <b>REGISTERED OFFICE:</b><br>
+          ${escapeHTML(ctx.address)}<br>
+          📞 ${escapeHTML(ctx.phone)} | ✉️ ${escapeHTML(ctx.email)}
         </div>
       </div>
 
@@ -1270,10 +1264,10 @@ function generateExperienceRelievingLetterHTML(d) {
 
       <div class="doc-signatures-wrap" style="margin-top:60px;">
         <div class="doc-sig-block">
-          <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">FOR AGRIGUARDIAN PRIVATE LIMITED:</span>
-          <img src="${sigImg}" class="sig-img" alt="Authorized Signature">
-          <b>${escapeHTML(d.signatory || 'SAIVIGNESH R V')}</b>
-          <span style="font-size:7.5pt; color:#64748b;">${escapeHTML(d.signatory_title || 'FOUNDER & CEO')}</span>
+          <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">FOR ${escapeHTML(ctx.company_name.toUpperCase())}:</span>
+          <img src="${escapeHTML(sigImg)}" class="sig-img" alt="Authorized Signature">
+          <b>${escapeHTML(sigName)}</b>
+          <span style="font-size:7.5pt; color:#64748b;">${escapeHTML(sigTitle)}</span>
         </div>
 
         <div style="text-align:center;">
@@ -1282,60 +1276,40 @@ function generateExperienceRelievingLetterHTML(d) {
 
         <div style="text-align:right; font-size:7.5pt; color:#64748b;">
           <b>Official Verification Contact:</b><br>
-          hr@agriguardian.in | +91 8072078836<br>
-          CIN: U01639TN2026PTC194498
+          ${escapeHTML(ctx.email)} | ${escapeHTML(ctx.phone)}<br>
+          CIN: ${escapeHTML(ctx.cin)}
         </div>
       </div>
     </div>
   `;
 }
 
-// 7. SALARY CERTIFICATE
+// 7. SALARY CERTIFICATE (Non-Financial HR Cert — NO company bank account details)
 function generateSalaryCertificateHTML(d) {
-  const sigImg = d.signatory_img || (d.signatory && d.signatory.includes('HARIPRIYA') ? 'sig-haripriya.png' : (d.signatory && d.signatory.includes('SHENGIAN') ? 'sig-shengian.png' : 'sig-saivignesh.png'));
+  const ctx = getDocBrandContext(d, false);
+  const sigImg = d.rendered_snapshot ? ctx.signatory.signature_asset : (d.signatory_img || ctx.signatory.signature_asset);
+  const sigName = d.rendered_snapshot ? ctx.signatory.full_name : (d.signatory || ctx.signatory.full_name);
+  const sigTitle = d.rendered_snapshot ? ctx.signatory.designation : (d.signatory_title || ctx.signatory.designation);
   const bodyHTML = d.body ? d.body.split('\n\n').map(p => `<p>${escapeHTML(p).replace(/\n/g, '<br>')}</p>`).join('') : `
-    <p>This is to certify that <b>${escapeHTML(d.recipient_name)}</b> is a bona fide full-time employee of <b>AgriGuardian Private Limited</b>, designated as <b>${escapeHTML(d.designation || 'Specialist')}</b> in the <b>${escapeHTML(d.department || 'Operations')}</b> Department since <b>${d.start_date || 'joining'}</b>.</p>
-
-    <p>As per official company payroll records, the monthly gross and net earnings entitlement of the employee is structured as follows:</p>
-
-    <table class="doc-table-annexure">
-      <thead>
-        <tr><th>Earnings Head</th><th>Amount (₹)</th><th>Deductions Head</th><th>Amount (₹)</th></tr>
-      </thead>
-      <tbody>
-        <tr><td>Basic Salary</td><td>₹25,000.00</td><td>Provident Fund (PF)</td><td>₹1,800.00</td></tr>
-        <tr><td>House Rent Allowance (HRA)</td><td>₹10,000.00</td><td>Professional Tax (PT)</td><td>₹200.00</td></tr>
-        <tr><td>Special Allowance</td><td>₹7,500.00</td><td>Income Tax (TDS)</td><td>₹0.00</td></tr>
-        <tr><td>Conveyance / Field Allowance</td><td>₹2,500.00</td><td>Other Deductions</td><td>₹0.00</td></tr>
-        <tr style="font-weight:700; background:#f8fafc;">
-          <td>Total Gross Earnings</td>
-          <td><b>${escapeHTML(d.compensation || '₹45,000.00')}</b></td>
-          <td>Total Deductions</td>
-          <td><b>₹2,000.00</b></td>
-        </tr>
-      </tbody>
-    </table>
-
-    <p><b>Net Monthly Take-Home Salary:</b> Calculated at Net Entitlement, credited directly to employee's bank account on or before the last working day of each calendar month.</p>
-
-    <p>This certificate is issued at the specific request of the employee for banking, loan processing, or official record verification purposes without any financial liability on the part of AgriGuardian Private Limited or its Directors.</p>
+    <p>This is to certify that <b>${escapeHTML(d.recipient_name)}</b> is a bona fide full-time employee of <b>${escapeHTML(ctx.company_name)}</b>, designated as <b>${escapeHTML(d.designation || 'Specialist')}</b> in the <b>${escapeHTML(d.department || 'Operations')}</b> Department since <b>${d.start_date || 'joining'}</b>.</p>
+    <p>Gross Monthly Remuneration: <b>${escapeHTML(d.compensation || '₹45,000.00')}</b>.</p>
+    <p>This certificate is issued on the employee's request for official verification purposes without financial liability on the part of ${escapeHTML(ctx.company_name)}.</p>
   `;
 
   return `
     <div class="a4-document-sheet">
       <div class="doc-letterhead-top">
         <div class="doc-letterhead-left">
-          <img src="logo-shield.png" class="logo" alt="AgriGuardian Logo">
+          <img src="${escapeHTML(ctx.company_logo)}" class="logo" alt="Company Logo">
           <div>
-            <h2>AGRIGUARDIAN PRIVATE LIMITED</h2>
-            <span class="cin">CIN: U01639TN2026PTC194498 • SRI PERUMBUDUR, TAMIL NADU</span>
+            <h2>${escapeHTML(ctx.company_name.toUpperCase())}</h2>
+            <span class="cin">CIN: ${escapeHTML(ctx.cin)}</span>
           </div>
         </div>
         <div class="doc-letterhead-right">
-          <b>CAMPUS & FINANCE DESK:</b><br>
-          Jeppiaar Institute Campus, Kunnam,<br>
-          Sriperumbudur – 631604, TN.<br>
-          📞 +91 8072078836 | ✉️ agriguardians@gmail.com
+          <b>REGISTERED OFFICE:</b><br>
+          ${escapeHTML(ctx.address)}<br>
+          📞 ${escapeHTML(ctx.phone)} | ✉️ ${escapeHTML(ctx.email)}
         </div>
       </div>
 
@@ -1360,10 +1334,10 @@ function generateSalaryCertificateHTML(d) {
 
       <div class="doc-signatures-wrap" style="margin-top:50px;">
         <div class="doc-sig-block">
-          <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">AUTHORIZED BY (FINANCE & ACCOUNTS):</span>
-          <img src="${sigImg}" class="sig-img" alt="Authorized Signature">
-          <b>${escapeHTML(d.signatory || 'HARIPRIYA S')}</b>
-          <span style="font-size:7.5pt; color:#64748b;">${escapeHTML(d.signatory_title || 'DIRECTOR (CFO)')}</span>
+          <span style="font-size:8pt; color:#64748b; margin-bottom:4px;">AUTHORIZED SIGNATORY:</span>
+          <img src="${escapeHTML(sigImg)}" class="sig-img" alt="Authorized Signature">
+          <b>${escapeHTML(sigName)}</b>
+          <span style="font-size:7.5pt; color:#64748b;">${escapeHTML(sigTitle)}</span>
         </div>
 
         <div style="text-align:center;">
@@ -1371,9 +1345,9 @@ function generateSalaryCertificateHTML(d) {
         </div>
 
         <div style="text-align:right; font-size:7.5pt; color:#64748b;">
-          <b>Finance Department:</b><br>
-          accounts@agriguardian.in<br>
-          Union Bank of India A/c: 520101269970136
+          <b>HR &amp; Payroll Verification:</b><br>
+          ${escapeHTML(ctx.email)}<br>
+          CIN: ${escapeHTML(ctx.cin)}
         </div>
       </div>
     </div>
@@ -1699,6 +1673,11 @@ async function login(username, password) {
     document.body.classList.remove('unauthenticated');
     $('#portal-login-gate')?.classList.add('hidden');
 
+    // Sync RBAC navigation, company profile, signatories, and templates immediately
+    if (window.AdminControl && typeof window.AdminControl.syncPermissionsAndUI === 'function') {
+      await window.AdminControl.syncPermissionsAndUI();
+    }
+
     // Load fresh data into portal now that user is authenticated
     loadDashboard();
 
@@ -1887,6 +1866,7 @@ async function previewQuotation(quoteId) {
 
   container.innerHTML = generateSchoolQuotationHTML({
     quote_no: q.quote_no,
+    category: q.category || 'School',
     date: q.quote_date || '26-Oct-2026',
     valid_until: q.valid_until || '25-Nov-2026',
     client_name: q.customer_name,
@@ -1898,9 +1878,50 @@ async function previewQuotation(quoteId) {
     fee_per_student: 400,
     total_amount: Number(q.total_amount) || 78400,
     cohorts: lineItems,
-    milestones: milestones
+    milestones: milestones,
+    commercial_terms: q.commercial_terms,
+    signatory: q.signatory,
+    rendered_snapshot: q.rendered_snapshot || null
   });
 
+  openModal('modal-doc-viewer');
+}
+
+// Dynamic Invoice Preview Handler (renders from immutable snapshot or live financial settings)
+async function previewInvoice(invoiceId) {
+  let inv = State.invoices.find(x => x.id == invoiceId);
+  if (!inv) {
+    const list = await API.get('/api/invoices');
+    State.invoices = list || [];
+    inv = State.invoices.find(x => x.id == invoiceId);
+  }
+  if (!inv) {
+    alert('Invoice record not found');
+    return;
+  }
+  const container = $('#doc-preview-container');
+  const modalTitle = $('#doc-viewer-modal-title');
+  modalTitle.textContent = `Official Invoice — ${inv.invoice_no}`;
+  container.innerHTML = window.AdminControl.renderInvoiceSheetHTML(inv);
+  openModal('modal-doc-viewer');
+}
+
+// Dynamic Payment Receipt Preview Handler (renders from immutable snapshot or live financial settings)
+async function previewReceipt(paymentId) {
+  let pay = State.payments.find(x => x.id == paymentId);
+  if (!pay) {
+    const list = await API.get('/api/payments');
+    State.payments = list || [];
+    pay = State.payments.find(x => x.id == paymentId);
+  }
+  if (!pay) {
+    alert('Payment receipt record not found');
+    return;
+  }
+  const container = $('#doc-preview-container');
+  const modalTitle = $('#doc-viewer-modal-title');
+  modalTitle.textContent = `Official Payment Receipt — ${pay.receipt_no}`;
+  container.innerHTML = window.AdminControl.renderPaymentReceiptSheetHTML(pay);
   openModal('modal-doc-viewer');
 }
 
@@ -2110,24 +2131,29 @@ async function openDraftDocumentModal() {
   }
 
   populateDraftDirectoryDropdown();
+  if (window.AdminControl && typeof window.AdminControl.refreshDraftSignatoryDropdown === 'function') {
+    window.AdminControl.refreshDraftSignatoryDropdown();
+  }
   onDraftDocTypeChange();
   openModal('modal-draft-document');
 }
 
-// Template update on document type change
+// Template update on document type change (pulls live versioned template from Admin Control if present)
 function onDraftDocTypeChange() {
   const typeSelect = $('#draft-doc-type');
   if (!typeSelect) return;
   const docType = typeSelect.value;
   const tmpl = DOCUMENT_DEFAULT_TEMPLATES[docType] || DOCUMENT_DEFAULT_TEMPLATES['General Official Letter'];
 
-  const name = $('#draft-recipient-name')?.value || '';
-  const role = $('#draft-designation')?.value || '';
+  const name = $('#draft-recipient-name')?.value || '[Candidate Name]';
+  const role = $('#draft-designation')?.value || '[Designation]';
   const dept = $('#draft-department')?.value || 'AI & Robotics';
-  const startDate = $('#draft-start-date')?.value || '';
+  const sub = $('#draft-recipient-sub')?.value || 'Chennai, Tamil Nadu';
+  const startDate = $('#draft-start-date')?.value || new Date().toISOString().substring(0, 10);
   const endDate = $('#draft-end-date')?.value || '';
-  const comp = $('#draft-compensation')?.value || '';
-  const mentor = $('#draft-mentor')?.value || '';
+  const comp = $('#draft-compensation')?.value || '₹4,20,000 per annum';
+  const mentor = $('#draft-mentor')?.value || 'Saivignesh R V';
+  const issueDate = $('#draft-issue-date')?.value || new Date().toISOString().substring(0, 10);
 
   const subjectInput = $('#draft-subject');
   const bodyTextarea = $('#draft-body');
@@ -2136,8 +2162,61 @@ function onDraftDocTypeChange() {
     subjectInput.value = tmpl.subject(name, role);
   }
 
+  // Check if Admin Control has an active DB template for this document type
+  const typeLower = docType.toLowerCase();
+  let tplKey = null;
+  if (typeLower.includes('certificate') || typeLower.includes('completion')) tplKey = 'internship_completion';
+  else if (typeLower.includes('intern') && typeLower.includes('offer')) tplKey = 'internship_offer';
+  else if (typeLower.includes('offer')) tplKey = 'employee_offer';
+  else if (typeLower.includes('experience') || typeLower.includes('relieving')) tplKey = 'experience_certificate';
+
+  const dbTemplate = tplKey && Array.isArray(State.templates)
+    ? State.templates.find(t => t.template_key === tplKey)
+    : null;
+
   if (bodyTextarea) {
-    bodyTextarea.value = tmpl.body({ name, role, dept, startDate, endDate, comp, mentor });
+    if (dbTemplate && window.AdminControl?.interpolatePlaceholders) {
+      const co = State.companySettings || {};
+      const sigParts = ($('#draft-signatory')?.value || '').split('|');
+      const vars = {
+        company_name: co.company_name || 'AgriGuardian Private Limited',
+        company_tagline: co.brand_tagline || "A Farmer's Product",
+        company_address: co.registered_office || 'Sriperumbudur, Tamil Nadu',
+        company_cin: co.cin || 'U01639TN2026PTC194498',
+        company_gstin: co.gstin || '',
+        company_pan: co.pan || '',
+        company_email: co.primary_email || 'agriguardians@gmail.com',
+        company_phone: co.primary_phone || '+91 8072078836',
+        company_website: co.website || 'https://agriguardian.in',
+        employee_name: name,
+        employee_id: 'AG-EMP',
+        designation: role,
+        department: dept,
+        joining_date: startDate,
+        compensation: comp,
+        internship_start_date: startDate,
+        internship_end_date: endDate || '[End Date]',
+        intern_college: sub,
+        mentor_name: mentor,
+        issue_date: issueDate,
+        valid_until: endDate || issueDate,
+        document_number: 'AUTO-GENERATED',
+        authorized_signatory_name: sigParts[0] || 'SAIVIGNESH R V',
+        authorized_signatory_designation: sigParts[1] || 'Founder & CEO'
+      };
+      const interp = (txt) => window.AdminControl.interpolatePlaceholders(txt, vars);
+      const parts = [];
+      if (dbTemplate.intro_paragraph) parts.push(interp(dbTemplate.intro_paragraph));
+      if (dbTemplate.body_content) parts.push(interp(dbTemplate.body_content));
+      (dbTemplate.clauses || []).forEach(c => {
+        parts.push(`${interp(c.title)}\n${interp(c.content)}`);
+      });
+      if (dbTemplate.terms_and_conditions) parts.push(`Terms & Conditions:\n${interp(dbTemplate.terms_and_conditions)}`);
+      if (dbTemplate.closing_paragraph) parts.push(interp(dbTemplate.closing_paragraph));
+      bodyTextarea.value = parts.filter(Boolean).join('\n\n');
+    } else {
+      bodyTextarea.value = tmpl.body({ name, role, dept, startDate, endDate, comp, mentor });
+    }
   }
 
   // Adjust defaults per type
@@ -2253,8 +2332,11 @@ window.addEventListener('beforeprint', () => {
 
 // Bind Global Functions to Window for Inline Handlers
 window.previewQuotation = previewQuotation;
+window.previewInvoice = previewInvoice;
+window.previewReceipt = previewReceipt;
 window.previewDocRecord = previewDocRecord;
 window.previewOfficialDoc = previewOfficialDoc;
+window.escapeHTML = escapeHTML;
 window.printCurrentDocument = printCurrentDocument;
 window.downloadCurrentDocumentHTML = downloadCurrentDocumentHTML;
 window.populateDraftDirectoryDropdown = populateDraftDirectoryDropdown;
@@ -2925,7 +3007,8 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     const d = getDraftFormData();
     const sigVal = $('#draft-signatory')?.value || '';
-    const [sigName, sigTitle, sigImg] = sigVal.split('|');
+    const [sigName, sigTitle, sigImg, sigIdStr] = sigVal.split('|');
+    const signatoryId = sigIdStr ? parseInt(sigIdStr, 10) : null;
 
     const meta = {
       recipient_sub: d.recipient_sub,
@@ -2937,13 +3020,8 @@ document.addEventListener('DOMContentLoaded', () => {
       compensation: d.compensation,
       mentor: d.mentor,
       is_dual: d.is_dual,
-      signatory_img: sigImg,
-      signatory1_name: 'SAIVIGNESH R V',
-      signatory1_title: 'FOUNDER & CEO',
-      signatory1_img: 'sig-saivignesh.png',
-      signatory2_name: 'HARIPRIYA S',
-      signatory2_title: 'DIRECTOR (CFO)',
-      signatory2_img: 'sig-haripriya.png'
+      signatory_id: signatoryId,
+      signatory_img: sigImg
     };
 
     let cat = 'Official Correspondence';
@@ -2961,6 +3039,7 @@ document.addEventListener('DOMContentLoaded', () => {
       subject: d.subject,
       body: d.body,
       signatory: d.signatory,
+      signatory_id: signatoryId,
       signatory_title: d.signatory_title,
       issue_date: d.issue_date,
       valid_until: d.end_date || '-',

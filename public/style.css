@@ -2129,6 +2129,320 @@ body.unauthenticated {
 }
 
 /* =========================================================================
+   ADMIN CONTROL MODULE STYLES (LIGHT & DARK THEME COMPATIBLE)
+   ========================================================================= */
+.admin-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scroll-snap-type: inline proximity;
+  gap: 0.25rem;
+}
+
+.admin-tablist .sub-tab-btn {
+  flex: none;
+  scroll-snap-align: start;
+  position: relative;
+}
+
+.admin-tablist .sub-tab-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--primary);
+}
+
+.admin-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 1.1rem;
+  margin-bottom: 1rem;
+  border-radius: 10px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  border: 1px solid var(--primary);
+  background: rgba(13, 92, 58, 0.12);
+  color: var(--text-main);
+}
+
+.admin-status-banner.error {
+  border-color: #dc2626;
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+[data-theme="dark"] .admin-status-banner.error {
+  color: #fca5a5;
+}
+
+.admin-status-banner.hidden,
+.admin-inline-alert.hidden,
+.admin-subpanel.hidden {
+  display: none !important;
+}
+
+.admin-fieldset {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 1.25rem;
+  margin: 0;
+  background: var(--bg-card);
+}
+
+.admin-fieldset legend {
+  padding: 0 0.6rem;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--primary);
+}
+
+.admin-info-callout {
+  padding: 0.8rem 1rem;
+  border-radius: 8px;
+  border-inline-start: 4px solid var(--accent-gold);
+  background: rgba(212, 175, 55, 0.1);
+  color: var(--text-main);
+  font-size: 0.83rem;
+  line-height: 1.5;
+  margin-bottom: 1rem;
+}
+
+.admin-inline-alert {
+  margin-top: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border: 1px solid #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+  color: #b91c1c;
+}
+
+.admin-inline-alert.ok {
+  border-color: var(--primary);
+  background: rgba(13, 92, 58, 0.1);
+  color: var(--primary);
+}
+
+.admin-form-actions {
+  margin-top: 1.5rem;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.logo-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.admin-logo-thumb {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: #ffffff;
+  padding: 4px;
+}
+
+.template-editor-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-subtle, rgba(0, 0, 0, 0.02));
+  margin-bottom: 1rem;
+}
+
+.placeholder-palette-box {
+  padding: 0.9rem 1rem;
+  border: 1px dashed var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.placeholder-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.placeholder-chip {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 0.28rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-main);
+  color: var(--primary);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.placeholder-chip:hover,
+.placeholder-chip:focus-visible {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.clauses-builder-panel {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.clauses-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.clause-item-card {
+  padding: 0.85rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-main);
+}
+
+.checkbox-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 0.45rem;
+}
+
+.checkbox-pill-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  cursor: pointer;
+  background: var(--bg-main);
+  color: var(--text-main);
+}
+
+.checkbox-pill-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+
+.numbering-preview-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--primary);
+  background: rgba(13, 92, 58, 0.08);
+}
+
+.audit-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.audit-diff-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+.audit-diff-box {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0.85rem;
+  background: var(--bg-main);
+  overflow: auto;
+  max-height: 360px;
+}
+
+.audit-diff-box pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-main);
+}
+
+.admin-subpanel {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-card);
+}
+
+/* Native accessible confirmation <dialog> */
+dialog.admin-native-dialog {
+  max-width: 480px;
+  width: min(92vw, 480px);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 1.5rem;
+  background: var(--bg-card);
+  color: var(--text-main);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+dialog.admin-native-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.admin-native-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.62);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.admin-dialog-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin: 0 0 0.65rem 0;
+  color: var(--primary);
+}
+
+.admin-dialog-body {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text-main);
+  margin: 0 0 1.25rem 0;
+  white-space: pre-line;
+}
+
+.admin-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.65rem;
+}
+
+@media (max-width: 768px) {
+  .audit-diff-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================================
    CLEAN OFFICIAL PRINT & PDF EXPORT STYLES
    Ensures ONLY the document sheet or certificate is printed, ZERO website UI
    ========================================================================= */
