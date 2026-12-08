@@ -896,7 +896,8 @@
             <h3><span class="sop-badge">SOP-08</span> Official AgriGuardian Gmail Delivery &amp; Audit History</h3>
             <p>All official documents are dispatched exclusively from <code>agriguardians@gmail.com</code> via Gmail SMTP (<code>smtp.gmail.com:587 STARTTLS</code>) with real A4 PDF attachments.</p>
           </div>
-          <div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button class="btn btn-gold btn-sm" onclick="window.PortalEnhancements?.scrollToGmailSettings()">📧 Configure Gmail SMTP</button>
             <button class="btn btn-secondary btn-sm" onclick="loadEmails()">↻ Refresh History</button>
           </div>
         </div>
@@ -963,6 +964,7 @@
             <p>Centralized governance for company profile, masked banking details, genuine authorized signatories, versioned document templates, Operations SOP Manual, configurable numbering rules, RBAC permissions, and immutable audit trail.</p>
           </div>
           <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="btn btn-gold btn-sm" onclick="window.PortalEnhancements?.scrollToGmailSettings()">📧 Gmail SMTP Setup</button>
             <span class="nav-badge gold" id="admin-role-pill">ROLE: ADMIN</span>
           </div>
         </div>

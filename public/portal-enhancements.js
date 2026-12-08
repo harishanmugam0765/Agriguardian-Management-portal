@@ -200,12 +200,30 @@
     }
   }
 
+  function getNormRole(rawRole) {
+    const r = String(rawRole || window.State?.currentUser?.normalized_role || window.State?.currentUser?.role || 'Staff').trim();
+    if (r === 'Super Admin' || r === 'Admin' || r === 'System Administrator') return 'Admin';
+    return r;
+  }
+
+  function scrollToGmailSettings() {
+    if (typeof window.navigateTo === 'function') window.navigateTo('settings', 'tab-admin');
+    setTimeout(() => {
+      const el = document.getElementById('form-admin-email-settings');
+      if (el) {
+        el.style.display = '';
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('smtp-pass')?.focus();
+      }
+    }, 180);
+  }
+
   // =========================================================================
   // 2. DAILY WORK UPDATES, TASKS & ANNOUNCEMENTS
   // =========================================================================
   async function loadWorkUpdates(filters = null) {
     if (!window.State?.authToken) return;
-    const role = window.State.currentUser?.role || 'Staff';
+    const role = getNormRole();
     const isReviewer = ['Admin', 'Director', 'HR Manager'].includes(role);
 
     const dateInput = document.getElementById('wu-date');
@@ -261,7 +279,7 @@
     const tbody = document.getElementById('table-work-updates');
     if (!tbody) return;
     const user = window.State.currentUser || {};
-    const role = user.role || 'Staff';
+    const role = getNormRole(user.role);
     const canApprove = ['Admin', 'Director', 'HR Manager'].includes(role);
 
     if (!PEState.workUpdates.length) {
@@ -1044,7 +1062,7 @@
   async function loadAdminEmailSettings() {
     const form = document.getElementById('form-admin-email-settings');
     if (!form || !window.State?.authToken) return;
-    if (window.State.currentUser?.role !== 'Admin') {
+    if (getNormRole() !== 'Admin') {
       form.style.display = 'none';
       return;
     }
@@ -1362,6 +1380,7 @@
     resendFailedEmail,
     emailActivePreviewDoc,
     loadAdminEmailSettings,
+    scrollToGmailSettings,
     downloadDbBackup
   };
 })();
